@@ -26,8 +26,6 @@ pub const JSON_RPC_VERSION: &str = "2.0";
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Maximum accepted NDJSON frame size.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
-/// Maximum decoded log line size before the daemon splits it.
-pub const MAX_LOG_LINE_BYTES: usize = 64 * 1024;
 /// Maximum number of log records in one push notification.
 pub const MAX_LOG_BATCH_ENTRIES: usize = 256;
 /// Notification method used for subscribed domain events.

@@ -6,7 +6,6 @@ mod repositories;
 mod worker;
 
 pub use error::{StorageError, StorageResult};
-pub use migrations::LATEST_SCHEMA_VERSION;
 pub use repositories::{
     CommandDeleteOutcome, CommandRepository, ProjectRepository, Repositories, RunRepository,
     SettingsRepository,

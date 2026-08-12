@@ -13,7 +13,6 @@ import type {
   DeleteResult,
   DetectCommandsParams,
   DetectCommandsResult,
-  GetCommandParams,
   GetProjectParams,
   GetRunParams,
   ListCommandsParams,
@@ -22,7 +21,6 @@ import type {
   ListProjectsResult,
   ListRunsParams,
   ListRunsResult,
-  PingResult,
   ProjectResult,
   ReorderCommandsParams,
   RestartRunParams,
@@ -155,7 +153,6 @@ export async function requestReconnect(): Promise<void> {
 
 /** Typed wrappers over every protocol method the GUI is allowed to call. */
 export const api = {
-  ping: () => rpc<PingResult>("system.ping"),
   systemInfo: () => rpc<SystemInfoResult>("system.info"),
   shutdownDaemon: (force: boolean) => rpc<AckResult>("system.shutdown", { force }),
 
@@ -170,7 +167,6 @@ export const api = {
   deleteProject: (params: DeleteProjectParams) => rpc<DeleteResult>("projects.delete", params),
 
   listCommands: (params: ListCommandsParams) => rpc<ListCommandsResult>("commands.list", params),
-  getCommand: (params: GetCommandParams) => rpc<CommandResult>("commands.get", params),
   createCommand: (params: CreateCommandParams) => rpc<CommandResult>("commands.create", params),
   updateCommand: (params: UpdateCommandParams) => rpc<CommandResult>("commands.update", params),
   deleteCommand: (params: DeleteCommandParams) => rpc<DeleteResult>("commands.delete", params),

@@ -43,25 +43,6 @@ export function toDaemonError(error: unknown): DaemonError {
   return { code: ErrorCode.InternalError, message: UNKNOWN_MESSAGE };
 }
 
-/** True when the failure means "retry once the daemon is reachable again". */
-export function isUnavailable(error: DaemonError): boolean {
-  return (
-    error.code === ErrorCode.ServerUnavailable ||
-    error.code === ErrorCode.IncompatibleProtocol ||
-    error.code === ErrorCode.Unauthenticated
-  );
-}
-
-/** True for user-fixable validation failures. */
-export function isValidation(error: DaemonError): boolean {
-  return error.code === ErrorCode.Validation || error.code === ErrorCode.InvalidParams;
-}
-
-/** True when the requested entity is gone. */
-export function isNotFound(error: DaemonError): boolean {
-  return error.code === ErrorCode.NotFound;
-}
-
 /** True when the daemon refused because of a state conflict. */
 export function isConflict(error: DaemonError): boolean {
   return error.code === ErrorCode.Conflict;

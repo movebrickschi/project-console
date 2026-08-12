@@ -7,7 +7,7 @@ use console_proto::{
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::*;
+use super::{migrations::LATEST_SCHEMA_VERSION, *};
 
 struct TemporaryDatabase {
     root: PathBuf,

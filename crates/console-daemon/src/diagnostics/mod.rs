@@ -15,7 +15,7 @@ use console_proto::AppPaths;
 use tracing::warn;
 use tracing_subscriber::{EnvFilter, fmt::writer::MakeWriterExt};
 
-pub use log::{DIAGNOSTICS_LOG_FILE, DiagnosticsLog, open_diagnostics_log};
+pub use log::{DIAGNOSTICS_LOG_FILE, open_diagnostics_log};
 pub use panic::install_panic_hook;
 pub use session::SESSION_RECORD_FILE;
 pub(crate) use session::{HEARTBEAT_INTERVAL, SessionRecord};

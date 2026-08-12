@@ -59,8 +59,3 @@ const SENSITIVE_KEY = /(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|API[-_]?
 export function isSensitiveKey(key: string): boolean {
   return SENSITIVE_KEY.test(key.trim());
 }
-
-/** Replaces a value with a fixed-width mask. */
-export function maskValue(value: string): string {
-  return value === "" ? "" : "••••••••";
-}
