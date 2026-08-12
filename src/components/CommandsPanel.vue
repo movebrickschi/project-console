@@ -36,11 +36,15 @@ const formOpen = ref(false);
 const editing = ref<Command | null>(null);
 const pendingDelete = ref<Command | null>(null);
 const pendingStop = ref<{ command: Command; force: boolean } | null>(null);
+const stopAllOpen = ref(false);
+const bulk = ref<"start" | "stop" | null>(null);
 const busy = ref(false);
 
 const items = computed(() => commands.list(props.project.id));
 const defaultStopTimeoutMs = computed(() => settings.settings?.defaultStopTimeoutMs ?? 10_000);
 const canOperate = computed(() => connection.isConnected && !props.project.archived);
+const startable = computed(() => items.value.filter((command) => activeRun(command) === null));
+const stoppable = computed(() => items.value.filter((command) => activeRun(command) !== null));
 
 function activeRun(command: Command) {
   return runs.active(command.id);
@@ -118,6 +122,74 @@ async function start(command: Command): Promise<void> {
 
 async function restart(command: Command): Promise<void> {
   await guard(() => runs.restart(command.id), "重启失败");
+}
+
+/**
+ * Walks the commands one at a time, in the order the user arranged them.
+ *
+ * Services in a project routinely depend on each other, and firing every spawn
+ * at once would both scramble that order and stampede the machine. One failure
+ * does not stop the sweep; the summary names everything that did not make it.
+ */
+async function sweep(
+  targets: Command[],
+  action: (command: Command) => Promise<unknown>,
+  label: string,
+): Promise<void> {
+  const failures: string[] = [];
+  for (const command of targets) {
+    try {
+      await action(command);
+    } catch {
+      failures.push(command.name);
+    }
+  }
+  if (failures.length === 0) {
+    ui.notify("success", `已${label} ${targets.length} 条命令`);
+    return;
+  }
+  ui.notify(
+    "error",
+    `${failures.length}/${targets.length} 条命令${label}失败`,
+    failures.join("、"),
+  );
+}
+
+async function startAll(): Promise<void> {
+  const targets = startable.value;
+  if (targets.length === 0 || bulk.value !== null) {
+    return;
+  }
+  bulk.value = "start";
+  try {
+    await sweep(targets, (command) => runs.start(command.id), "启动");
+  } finally {
+    bulk.value = null;
+  }
+}
+
+async function confirmStopAll(): Promise<void> {
+  const targets = stoppable.value;
+  if (targets.length === 0 || bulk.value !== null) {
+    stopAllOpen.value = false;
+    return;
+  }
+  bulk.value = "stop";
+  busy.value = true;
+  try {
+    await sweep(
+      targets,
+      (command) => {
+        const run = activeRun(command);
+        return run === null ? Promise.resolve() : runs.stop(command.id, run.id, false);
+      },
+      "停止",
+    );
+  } finally {
+    bulk.value = null;
+    busy.value = false;
+    stopAllOpen.value = false;
+  }
 }
 
 async function confirmStop(): Promise<void> {
@@ -234,6 +306,26 @@ async function move(command: Command, offset: number): Promise<void> {
       <h2>命令与运行控制</h2>
       <div class="row">
         <span class="muted">{{ items.length }} 条</span>
+        <template v-if="items.length > 1">
+          <button
+            type="button"
+            class="button button--small"
+            :disabled="!canOperate || bulk !== null || startable.length === 0"
+            :title="`按当前顺序依次启动 ${startable.length} 条未运行的命令`"
+            @click="startAll"
+          >
+            {{ bulk === "start" ? "启动中…" : "全部启动" }}
+          </button>
+          <button
+            type="button"
+            class="button button--small"
+            :disabled="!connection.isConnected || bulk !== null || stoppable.length === 0"
+            :title="`停止 ${stoppable.length} 个运行中的实例`"
+            @click="stopAllOpen = true"
+          >
+            {{ bulk === "stop" ? "停止中…" : "全部停止" }}
+          </button>
+        </template>
         <button
           type="button"
           class="button button--small button--primary"
@@ -432,6 +524,19 @@ async function move(command: Command, offset: number): Promise<void> {
       danger
       @cancel="pendingStop = null"
       @confirm="confirmStop"
+    />
+
+    <ConfirmDialog
+      v-if="stopAllOpen"
+      :open="true"
+      title="停止全部运行实例"
+      :message="`将依次停止 ${stoppable.length} 个运行中的实例，每个都会终止其整棵进程树。`"
+      detail="超时后守护进程会强制终止剩余后代进程。"
+      confirm-label="全部停止"
+      :busy="busy"
+      danger
+      @cancel="stopAllOpen = false"
+      @confirm="confirmStopAll"
     />
 
     <ConfirmDialog

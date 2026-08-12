@@ -474,6 +474,50 @@ describe("CommandsPanel", () => {
     expect(wrapper.text()).not.toContain("访问地址");
   });
 
+  it("starts every idle command in the arranged order", async () => {
+    const fixtures = setup([
+      sampleCommand({ id: "command-1", name: "接口", sortOrder: 0 }),
+      sampleCommand({ id: "command-2", name: "前端", sortOrder: 1 }),
+    ]);
+    const wrapper = await mountPanel();
+
+    await buttonByText(wrapper, "全部启动")?.trigger("click");
+    await flushPromises();
+
+    expect(fixtures.started).toEqual(["command-1", "command-2"]);
+  });
+
+  it("keeps sweeping after one command fails to start", async () => {
+    const fixtures = setup([
+      sampleCommand({ id: "command-1", name: "接口", sortOrder: 0 }),
+      sampleCommand({ id: "command-2", name: "前端", sortOrder: 1 }),
+    ]);
+    fixtures.host.setHandlers({
+      "runs.start": (params: { commandId: string }) => {
+        if (params.commandId === "command-1") {
+          throw { code: -32000, message: "spawn failed" };
+        }
+        fixtures.started.push(params.commandId);
+        return { run: sampleRun({ commandId: params.commandId, state: "running" }) };
+      },
+    });
+    const wrapper = await mountPanel();
+
+    await buttonByText(wrapper, "全部启动")?.trigger("click");
+    await flushPromises();
+
+    expect(fixtures.started).toEqual(["command-2"]);
+    expect(wrapper.text()).not.toContain("启动中…");
+  });
+
+  it("hides the batch controls when there is only one command", async () => {
+    setup([sampleCommand()]);
+    const wrapper = await mountPanel();
+
+    expect(buttonByText(wrapper, "全部启动")).toBeUndefined();
+    expect(buttonByText(wrapper, "全部停止")).toBeUndefined();
+  });
+
   it("disables mutations while archived or disconnected", async () => {
     setup([sampleCommand()]);
     const runs = useRunsStore();
