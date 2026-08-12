@@ -43,7 +43,10 @@ function setup(items: Project[]): ProjectFixtures {
       const ordered = [...filtered].sort(
         (left, right) => Number(right.pinned) - Number(left.pinned),
       );
-      return { items: ordered, total: ordered.length };
+      return {
+        items: ordered.slice(params.offset, params.offset + params.limit),
+        total: ordered.length,
+      };
     },
     "projects.create": (params: CreateProjectParams) => {
       created.push(params);
@@ -279,6 +282,26 @@ describe("ProjectsView", () => {
     const labels = card.findAll("button").map((button) => button.text());
     expect(labels).not.toContain("置顶");
     expect(labels).toContain("恢复");
+  });
+
+  it("loads the next page instead of silently truncating the list", async () => {
+    const fixtures = setup(
+      Array.from({ length: 201 }, (_, index) =>
+        sampleProject({ id: `project-${index}`, name: `项目 ${index}` }),
+      ),
+    );
+    const wrapper = await mountView();
+
+    expect(wrapper.findAll("li.item")).toHaveLength(200);
+    expect(wrapper.text()).toContain("已显示 200 / 201 个项目");
+
+    const more = wrapper.findAll("button").find((button) => button.text() === "加载更多");
+    await more?.trigger("click");
+    await flushPromises();
+
+    expect(fixtures.listParams.at(-1)?.offset).toBe(200);
+    expect(wrapper.findAll("li.item")).toHaveLength(201);
+    expect(wrapper.text()).not.toContain("加载更多");
   });
 
   it("warns that archiving retires the pin", async () => {

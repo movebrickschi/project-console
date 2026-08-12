@@ -294,6 +294,18 @@ onMounted(() => {
       </li>
     </TransitionGroup>
 
+    <div v-if="projects.hasMore" class="more">
+      <p class="muted">已显示 {{ projects.items.length }} / {{ projects.total }} 个项目</p>
+      <button
+        type="button"
+        class="button"
+        :disabled="projects.loadingMore"
+        @click="projects.loadMore()"
+      >
+        {{ projects.loadingMore ? "加载中…" : "加载更多" }}
+      </button>
+    </div>
+
     <ProjectFormDialog
       :open="formOpen"
       :project="editing"
@@ -420,5 +432,13 @@ onMounted(() => {
 
 .item-description {
   font-size: 13px;
+}
+
+.more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
 }
 </style>

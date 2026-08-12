@@ -24,6 +24,7 @@ export const useProjectsStore = defineStore("projects", () => {
   const items = ref<Project[]>([]);
   const total = ref(0);
   const loading = ref(false);
+  const loadingMore = ref(false);
   const error = ref<DaemonError | null>(null);
   const loaded = ref(false);
 
@@ -48,11 +49,13 @@ export const useProjectsStore = defineStore("projects", () => {
   });
 
   const isEmpty = computed(() => !loading.value && items.value.length === 0);
+  /** The daemon caps a page at 200, so bigger lists arrive one page at a time. */
+  const hasMore = computed(() => items.value.length < total.value);
   const hasFilters = computed(
     () => query.value.trim() !== "" || selectedTags.value.length > 0 || archived.value !== "active",
   );
 
-  function listParams(): ListProjectsParams {
+  function listParams(offset: number): ListProjectsParams {
     const trimmed = query.value.trim();
     return {
       query: trimmed === "" ? null : trimmed,
@@ -60,16 +63,16 @@ export const useProjectsStore = defineStore("projects", () => {
       archived: archived.value,
       sort: sort.value,
       descending: descending.value,
-      offset: 0,
+      offset,
       limit: PAGE_LIMIT,
     };
   }
 
-  /** Reloads the authoritative list snapshot. */
+  /** Reloads the authoritative list snapshot, back to the first page. */
   async function refresh(): Promise<void> {
     loading.value = true;
     try {
-      const result = await api.listProjects(listParams());
+      const result = await api.listProjects(listParams(0));
       items.value = result.items;
       total.value = result.total;
       error.value = null;
@@ -81,6 +84,31 @@ export const useProjectsStore = defineStore("projects", () => {
       error.value = toDaemonError(caught);
     } finally {
       loading.value = false;
+    }
+  }
+
+  /** Appends the next page. Any refresh returns the list to page one. */
+  async function loadMore(): Promise<void> {
+    if (loading.value || loadingMore.value || !hasMore.value) {
+      return;
+    }
+    loadingMore.value = true;
+    try {
+      const result = await api.listProjects(listParams(items.value.length));
+      const known = new Set(items.value.map((project) => project.id));
+      items.value = [
+        ...items.value,
+        ...result.items.filter((project) => !known.has(project.id)),
+      ];
+      total.value = result.total;
+      error.value = null;
+      for (const project of result.items) {
+        details.value[project.id] = project;
+      }
+    } catch (caught) {
+      error.value = toDaemonError(caught);
+    } finally {
+      loadingMore.value = false;
     }
   }
 
@@ -214,6 +242,7 @@ export const useProjectsStore = defineStore("projects", () => {
     items,
     total,
     loading,
+    loadingMore,
     error,
     loaded,
     query,
@@ -224,8 +253,10 @@ export const useProjectsStore = defineStore("projects", () => {
     availableTags,
     isEmpty,
     hasFilters,
+    hasMore,
     ensureLoaded,
     refresh,
+    loadMore,
     detail,
     fetchDetail,
     create,
