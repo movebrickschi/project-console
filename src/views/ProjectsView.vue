@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
 
-import { openProjectLocation, type ProjectLocationTarget } from "../api/client";
+import { openProjectDirectory } from "../api/client";
 import { toDaemonError } from "../api/errors";
 import type { Project, ProjectArchiveFilter, ProjectSort } from "../api/generated";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
@@ -95,9 +95,9 @@ async function togglePin(project: Project): Promise<void> {
   }
 }
 
-async function openLocation(project: Project, target: ProjectLocationTarget): Promise<void> {
+async function openDirectory(project: Project): Promise<void> {
   try {
-    await openProjectLocation(project.id, target);
+    await openProjectDirectory(project.id);
   } catch (caught) {
     ui.reportError(toDaemonError(caught), "打开失败");
   }
@@ -277,17 +277,9 @@ onMounted(() => {
               type="button"
               class="button button--small"
               :title="`在资源管理器中打开 ${project.rootPath}`"
-              @click="openLocation(project, 'fileManager')"
+              @click="openDirectory(project)"
             >
-              目录
-            </button>
-            <button
-              type="button"
-              class="button button--small"
-              :title="`在终端中打开 ${project.rootPath}`"
-              @click="openLocation(project, 'terminal')"
-            >
-              终端
+              打开目录
             </button>
             <MenuButton
               :label="`「${project.name}」的更多操作`"

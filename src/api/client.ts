@@ -139,24 +139,18 @@ export async function launchAtLoginEnabled(): Promise<boolean> {
   }
 }
 
-/** Where the host should open a project's directory. */
-export type ProjectLocationTarget = "fileManager" | "terminal";
-
 /**
- * Opens a registered project's directory.
+ * Opens a registered project's directory in the file manager.
  *
  * Only the project id crosses the bridge; the host resolves the path through
  * the daemon, so the WebView cannot point this at somewhere arbitrary.
  */
-export async function openProjectLocation(
-  projectId: string,
-  target: ProjectLocationTarget,
-): Promise<void> {
+export async function openProjectDirectory(projectId: string): Promise<void> {
   if (!isDesktopHost()) {
     hostUnavailable();
   }
   try {
-    await invoke("open_project_location", { projectId, target });
+    await invoke("open_project_directory", { projectId });
   } catch (error) {
     throw toDaemonError(error);
   }

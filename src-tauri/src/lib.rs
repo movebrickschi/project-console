@@ -45,7 +45,7 @@ pub fn run() {
             daemon::daemon_status,
             daemon::daemon_reconnect,
             daemon::daemon_call,
-            locate::open_project_location,
+            locate::open_project_directory,
             set_launch_at_login,
             launch_at_login_enabled
         ])

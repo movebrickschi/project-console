@@ -318,15 +318,11 @@ describe("ProjectsView", () => {
     const fixtures = setup([sampleProject()]);
     const wrapper = await mountView();
 
-    const buttons = wrapper.findAll("li button");
-    await buttons.find((button) => button.text() === "目录")?.trigger("click");
-    await buttons.find((button) => button.text() === "终端")?.trigger("click");
+    const open = wrapper.findAll("li button").find((button) => button.text() === "打开目录");
+    await open?.trigger("click");
     await flushPromises();
 
-    expect(fixtures.host.locationOpens).toEqual([
-      { projectId: "project-1", target: "fileManager" },
-      { projectId: "project-1", target: "terminal" },
-    ]);
+    expect(fixtures.host.directoryOpens).toEqual(["project-1"]);
   });
 
   it("warns that archiving retires the pin", async () => {
@@ -339,16 +335,12 @@ describe("ProjectsView", () => {
     expect(wrapper.get("[role='dialog']").text()).toContain("取消置顶");
   });
 
-  it("keeps only the two everyday actions on the card itself", async () => {
+  it("keeps only the everyday action on the card itself", async () => {
     setup([sampleProject()]);
     const wrapper = await mountView();
 
     const card = wrapper.get("li.item");
-    expect(card.findAll(".button").map((button) => button.text())).toEqual([
-      "目录",
-      "终端",
-      "⋯",
-    ]);
+    expect(card.findAll(".button").map((button) => button.text())).toEqual(["打开目录", "⋯"]);
     // The destructive action is reachable, just not one stray click away.
     await openMenu(wrapper);
     expect(menuItems(wrapper)).toEqual(["复制路径", "置顶", "编辑", "归档", "删除"]);

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 
-import { openProjectLocation, type ProjectLocationTarget } from "../api/client";
+import { openProjectDirectory } from "../api/client";
 import { toDaemonError } from "../api/errors";
 import type { Command } from "../api/generated";
 import CommandsPanel from "../components/CommandsPanel.vue";
@@ -74,12 +74,12 @@ const confirmCopy = computed(() => {
   }
 });
 
-async function openLocation(target: ProjectLocationTarget): Promise<void> {
+async function openDirectory(): Promise<void> {
   if (project.value === null) {
     return;
   }
   try {
-    await openProjectLocation(project.value.id, target);
+    await openProjectDirectory(project.value.id);
   } catch (caught) {
     ui.reportError(toDaemonError(caught), "打开失败");
   }
@@ -169,17 +169,9 @@ watch(() => props.projectId, () => void load());
             type="button"
             class="button"
             :title="`在资源管理器中打开 ${project.rootPath}`"
-            @click="openLocation('fileManager')"
+            @click="openDirectory"
           >
-            目录
-          </button>
-          <button
-            type="button"
-            class="button"
-            :title="`在终端中打开 ${project.rootPath}`"
-            @click="openLocation('terminal')"
-          >
-            终端
+            打开目录
           </button>
           <button type="button" class="button" @click="formOpen = true">编辑</button>
           <MenuButton :label="`「${project.name}」的更多操作`">

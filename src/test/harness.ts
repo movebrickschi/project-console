@@ -25,8 +25,8 @@ export interface FakeHost {
   launchAtLoginWrites: boolean[];
   /** Set to make the next login-entry write fail. */
   launchAtLoginError: { message: string; unsupported: boolean } | null;
-  /** Every `open_project_location` the view performed, in order. */
-  locationOpens: { projectId: string; target: string }[];
+  /** Every `open_project_directory` the view performed, in order. */
+  directoryOpens: string[];
   emitEvent: (notification: EventNotification) => void;
   emitStatus: (status: ConnectionStatus) => void;
   setHandlers: (handlers: RpcHandlers) => void;
@@ -133,7 +133,7 @@ export function installFakeHost(handlers: RpcHandlers = {}): FakeHost {
     launchAtLogin: false,
     launchAtLoginWrites: [],
     launchAtLoginError: null,
-    locationOpens: [],
+    directoryOpens: [],
     emitEvent: (notification) => emitHostEvent("daemon-event", notification),
     emitStatus: (status) => {
       host.status = status;
@@ -165,11 +165,8 @@ export function installFakeHost(handlers: RpcHandlers = {}): FakeHost {
       host.launchAtLogin = enabled;
       return null;
     }
-    if (command === "open_project_location") {
-      host.locationOpens.push({
-        projectId: args["projectId"] as string,
-        target: args["target"] as string,
-      });
+    if (command === "open_project_directory") {
+      host.directoryOpens.push(args["projectId"] as string);
       return null;
     }
     if (command !== "daemon_call") {
