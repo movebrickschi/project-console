@@ -56,7 +56,12 @@ pub(crate) async fn dispatch(
         }
         RpcMethod::CommandsDetect => {
             let params: DetectCommandsParams = parse(params)?;
-            serialize(service.detect(&params.project_id).await.map_err(map_error)?)
+            serialize(
+                service
+                    .detect(&params.project_id)
+                    .await
+                    .map_err(map_error)?,
+            )
         }
         _ => Err(RpcError::new(
             ErrorCode::MethodNotFound,

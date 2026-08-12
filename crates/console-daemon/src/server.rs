@@ -887,9 +887,8 @@ mod tests {
         ArchiveProjectParams, CommandId, CreateCommandParams, CreateProjectParams,
         DeleteCommandParams, DeleteProjectParams, DetectCommandsParams, EmptyParams, ExecutionMode,
         GetCommandParams, GetProjectParams, HelloParams, JsonRpcRequest, ListCommandsParams,
-        ListProjectsParams,
-        ProjectArchiveFilter, ProjectId, ProjectSort, ReorderCommandsParams, RestartPolicy,
-        RpcMethod, ShutdownParams, UpdateCommandParams, UpdateProjectParams,
+        ListProjectsParams, ProjectArchiveFilter, ProjectId, ProjectSort, ReorderCommandsParams,
+        RestartPolicy, RpcMethod, ShutdownParams, UpdateCommandParams, UpdateProjectParams,
     };
     use serde::Serialize;
     use tokio::{

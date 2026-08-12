@@ -1,0 +1,13 @@
+# Source is LF everywhere (.editorconfig end_of_line, rustfmt newline_style).
+* text=auto eol=lf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.icns binary
+*.gif binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.exe binary
+*.db binary

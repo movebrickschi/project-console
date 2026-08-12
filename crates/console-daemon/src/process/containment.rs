@@ -146,13 +146,7 @@ fn claim_handle(process: isize) -> Result<Job, JobError> {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use std::{
-        ffi::OsString,
-        fs,
-        path::PathBuf,
-        process::Stdio,
-        time::Duration,
-    };
+    use std::{ffi::OsString, fs, path::PathBuf, process::Stdio, time::Duration};
 
     use process_wrap::tokio::{JobObject, KillOnDrop, TokioChildWrapper};
     use tokio::time::{Instant, sleep};

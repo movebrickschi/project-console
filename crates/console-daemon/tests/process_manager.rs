@@ -615,7 +615,11 @@ async fn a_shell_command_hands_its_arguments_to_the_child_unchanged() {
     let command_id: CommandId = serde_json::from_value(created["result"]["command"]["id"].clone())
         .expect("command id should deserialize");
 
-    let started = run_from(&client.call(RpcMethod::RunsStart, StartRunParams { command_id }).await);
+    let started = run_from(
+        &client
+            .call(RpcMethod::RunsStart, StartRunParams { command_id })
+            .await,
+    );
     let finished = wait_for_run(&mut client, &started.id, |run| !run.state.is_active()).await;
     assert_eq!(finished.state, RunState::Exited, "{finished:?}");
     assert_eq!(finished.exit_code, Some(0), "{finished:?}");

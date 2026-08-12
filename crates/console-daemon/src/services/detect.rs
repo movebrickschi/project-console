@@ -177,12 +177,18 @@ mod tests {
     #[test]
     fn a_manifest_that_says_nothing_useful_produces_nothing() {
         let root = TemporaryRoot::new();
-        assert!(detect(&root.0).is_empty(), "an empty project has no scripts");
+        assert!(
+            detect(&root.0).is_empty(),
+            "an empty project has no scripts"
+        );
 
         root.write("package.json", "{ not json at all ");
         assert!(detect(&root.0).is_empty(), "a broken manifest is not fatal");
 
-        root.write("package.json", r#"{ "scripts": { "dev": 42, "": "noop" } }"#);
+        root.write(
+            "package.json",
+            r#"{ "scripts": { "dev": 42, "": "noop" } }"#,
+        );
         assert!(
             detect(&root.0).is_empty(),
             "entries that are not named scripts are skipped"
