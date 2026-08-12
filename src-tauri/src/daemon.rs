@@ -9,7 +9,7 @@ use std::{
 use console_client::{ClientConfig, ClientError, ConnectionStatus, DaemonClient};
 use console_proto::{AppPaths, RpcError, RpcMethod};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter as _, Manager as _, Runtime, State};
 use tracing::{debug, warn};
 
@@ -143,6 +143,25 @@ fn resolve_sidecar() -> Option<PathBuf> {
     );
 
     candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+/// Asks the daemon to stop every managed process and exit.
+///
+/// Used by the tray, which has no WebView to route the RPC through.
+pub async fn request_shutdown<R: Runtime>(app: &AppHandle<R>) -> Result<(), CommandError> {
+    let Some(manager) = app.try_state::<DaemonClientManager>() else {
+        return Err(CommandError {
+            code: console_proto::ErrorCode::ServerUnavailable.value(),
+            message: "the daemon client was never initialized".to_owned(),
+            data: None,
+        });
+    };
+    let client = manager.client().clone();
+    client
+        .call(RpcMethod::SystemShutdown, json!({ "force": false }))
+        .await
+        .map(|_| ())
+        .map_err(CommandError::from)
 }
 
 /// Returns the current connection status without touching the daemon.

@@ -1,6 +1,6 @@
 {
   "identifier": "main-capability",
-  "description": "Minimum permissions for the Project Console main window: window and webview basics, the event bridge used to receive daemon notifications, the directory picker used when registering a project, and handing a managed service's own http(s) address to the system browser. Menu, tray, image, resource and filesystem APIs are intentionally not granted.",
+  "description": "Minimum permissions for the Project Console main window: window and webview basics, the event bridge used to receive daemon notifications, the directory picker used when registering a project, and handing a managed service's own http(s) address to the system browser. Menu, tray, image, resource and filesystem APIs are intentionally not granted; the tray icon is built and driven entirely from Rust, so the WebView cannot reach it.",
   "windows": ["main"],
   "permissions": [
     "core:app:default",

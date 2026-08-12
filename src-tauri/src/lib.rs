@@ -8,8 +8,10 @@
 
 mod autostart;
 mod daemon;
+mod tray;
 
-use tracing::error;
+use tauri::{Manager as _, WindowEvent};
+use tracing::{error, warn};
 use tracing_subscriber::EnvFilter;
 
 /// Adds or removes the login entry for this executable.
@@ -50,7 +52,22 @@ pub fn run() {
                 // The window still opens so the GUI can show the failure.
                 error!(%error, "failed to initialize the daemon client");
             }
+            if let Err(error) = tray::initialize(app.handle()) {
+                warn!(%error, "the tray icon is unavailable; closing the window will exit");
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing hides only while the tray can bring the window back;
+            // without it the window would vanish with no way to reopen it.
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.app_handle().tray_by_id(tray::TRAY_ID).is_some()
+            {
+                api.prevent_close();
+                if let Err(error) = window.hide() {
+                    warn!(%error, "failed to hide the main window");
+                }
+            }
         })
         .run(tauri::generate_context!())
         .expect("failed to run the Project Console desktop application");
