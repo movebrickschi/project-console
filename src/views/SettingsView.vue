@@ -20,6 +20,7 @@ const MIB = 1_024 * 1_024;
 const MIN_STOP_TIMEOUT_MS = 100;
 const MAX_STOP_TIMEOUT_MS = 600_000;
 const MAX_FILES_PER_COMMAND = 4_096;
+const MAX_RUNS_PER_COMMAND = 10_000;
 
 const settings = useSettingsStore();
 const connection = useConnectionStore();
@@ -34,6 +35,7 @@ const launchDaemonAtLogin = ref(false);
 const maxFileMib = ref(8);
 const maxTotalMib = ref(512);
 const maxFilesPerCommand = ref(64);
+const maxRunsPerCommand = ref(200);
 
 const info = ref<DaemonInfo | null>(null);
 const infoError = ref<DaemonError | null>(null);
@@ -56,6 +58,7 @@ function apply(next: Settings): void {
   maxFileMib.value = Math.max(1, Math.round(next.logRetention.maxFileBytes / MIB));
   maxTotalMib.value = Math.max(1, Math.round(next.logRetention.maxTotalBytes / MIB));
   maxFilesPerCommand.value = next.logRetention.maxFilesPerCommand;
+  maxRunsPerCommand.value = next.maxRunsPerCommand;
 }
 
 const errors = computed(() => {
@@ -84,6 +87,13 @@ const errors = computed(() => {
     maxFilesPerCommand.value > MAX_FILES_PER_COMMAND
   ) {
     found["maxFilesPerCommand"] = `需在 1 到 ${MAX_FILES_PER_COMMAND} 之间`;
+  }
+  if (
+    !Number.isInteger(maxRunsPerCommand.value) ||
+    maxRunsPerCommand.value < 1 ||
+    maxRunsPerCommand.value > MAX_RUNS_PER_COMMAND
+  ) {
+    found["maxRunsPerCommand"] = `需在 1 到 ${MAX_RUNS_PER_COMMAND} 之间`;
   }
   return found;
 });
@@ -129,6 +139,7 @@ async function save(): Promise<void> {
       theme: theme.value,
       defaultStopTimeoutMs: defaultStopTimeoutMs.value,
       launchDaemonAtLogin: launchDaemonAtLogin.value,
+      maxRunsPerCommand: maxRunsPerCommand.value,
       logRetention: {
         maxFileBytes: maxFileMib.value * MIB,
         maxTotalBytes: maxTotalMib.value * MIB,
@@ -277,7 +288,7 @@ onMounted(async () => {
         </div>
       </div>
 
-      <div class="panel-title"><h2>日志保留</h2></div>
+      <div class="panel-title"><h2>日志与历史保留</h2></div>
       <div class="body">
         <div class="field">
           <label for="setting-max-file">单个日志文件上限（MiB）</label>
@@ -330,6 +341,25 @@ onMounted(async () => {
             {{ errorFor("maxFilesPerCommand") }}
           </p>
           <p v-else class="field-hint">保留策略在守护进程下次启动时应用到新的运行实例。</p>
+        </div>
+
+        <div class="field">
+          <label for="setting-max-runs">每条命令保留运行记录数</label>
+          <input
+            id="setting-max-runs"
+            v-model.number="maxRunsPerCommand"
+            class="input"
+            type="number"
+            min="1"
+            :max="MAX_RUNS_PER_COMMAND"
+            :aria-invalid="errorFor('maxRunsPerCommand') !== null"
+          />
+          <p v-if="errorFor('maxRunsPerCommand')" id="setting-max-runs-error" class="field-error">
+            {{ errorFor("maxRunsPerCommand") }}
+          </p>
+          <p v-else class="field-hint">
+            超出后从最旧的已结束记录开始删除，连同它们的日志；运行中的实例不受影响。
+          </p>
         </div>
       </div>
 

@@ -266,12 +266,23 @@ pub struct LogRetentionSettings {
     pub max_files_per_command: u32,
 }
 
+/// Run history kept per command before old finished runs are pruned.
+pub const DEFAULT_MAX_RUNS_PER_COMMAND: u32 = 200;
+
+const fn default_max_runs_per_command() -> u32 {
+    DEFAULT_MAX_RUNS_PER_COMMAND
+}
+
 /// Persisted application settings owned by the daemon.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub theme: ThemePreference,
     pub log_retention: LogRetentionSettings,
+    /// Finished runs kept per command; settings saved before this field
+    /// existed fall back to the default instead of failing to decode.
+    #[serde(default = "default_max_runs_per_command")]
+    pub max_runs_per_command: u32,
     pub default_stop_timeout_ms: u32,
     pub launch_daemon_at_login: bool,
 }

@@ -11,6 +11,7 @@ use crate::{
     SettingsRepository, StorageError,
     clock::utc_now,
     logs::{LogManager, default_retention},
+    process::ProcessManager,
 };
 
 const MIN_STOP_TIMEOUT_MS: u32 = 100;
@@ -19,6 +20,7 @@ const MIN_LOG_FILE_BYTES: u64 = 64 * 1024;
 const MAX_LOG_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_LOG_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_LOG_FILES: u32 = 4_096;
+const MAX_RUNS_PER_COMMAND_LIMIT: u32 = 10_000;
 
 /// Returns the persisted settings or the built-in defaults.
 pub(crate) async fn current(repository: &SettingsRepository) -> Result<Settings, RpcError> {
@@ -34,6 +36,7 @@ pub(crate) fn default_settings() -> Settings {
     Settings {
         theme: console_proto::ThemePreference::System,
         log_retention: default_retention(),
+        max_runs_per_command: console_proto::DEFAULT_MAX_RUNS_PER_COMMAND,
         default_stop_timeout_ms: 10_000,
         launch_daemon_at_login: false,
     }
@@ -44,6 +47,7 @@ pub(crate) async fn dispatch(
     params: Value,
     repository: &SettingsRepository,
     logs: &LogManager,
+    runs: &ProcessManager,
 ) -> Result<Value, RpcError> {
     match method {
         RpcMethod::SettingsGet => {
@@ -57,11 +61,12 @@ pub(crate) async fn dispatch(
                 .set(settings, utc_now())
                 .await
                 .map_err(map_storage_error)?;
-            // Saved settings are authoritative even if the sweep fails, so a
+            // Saved settings are authoritative even if the sweeps fail, so a
             // full disk or a locked file must not fail the whole update.
             if let Err(error) = logs.set_retention(stored.log_retention.clone()).await {
                 warn!(%error, "log retention was saved but the cleanup sweep failed");
             }
+            runs.prune_run_history().await;
             encode(SettingsResult { settings: stored })
         }
         _ => Err(RpcError::new(
@@ -98,6 +103,14 @@ fn validate(settings: Settings) -> Result<Settings, RpcError> {
         return Err(validation(
             "logRetention.maxFilesPerCommand",
             format!("must be between 1 and {MAX_LOG_FILES}"),
+        ));
+    }
+    if settings.max_runs_per_command == 0
+        || settings.max_runs_per_command > MAX_RUNS_PER_COMMAND_LIMIT
+    {
+        return Err(validation(
+            "maxRunsPerCommand",
+            format!("must be between 1 and {MAX_RUNS_PER_COMMAND_LIMIT}"),
         ));
     }
     Ok(settings)

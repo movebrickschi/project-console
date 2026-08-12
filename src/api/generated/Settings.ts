@@ -5,4 +5,9 @@ import type { ThemePreference } from "./ThemePreference";
 /**
  * Persisted application settings owned by the daemon.
  */
-export type Settings = { theme: ThemePreference, logRetention: LogRetentionSettings, defaultStopTimeoutMs: number, launchDaemonAtLogin: boolean, };
+export type Settings = { theme: ThemePreference, logRetention: LogRetentionSettings, 
+/**
+ * Finished runs kept per command; settings saved before this field
+ * existed fall back to the default instead of failing to decode.
+ */
+maxRunsPerCommand: number, defaultStopTimeoutMs: number, launchDaemonAtLogin: boolean, };

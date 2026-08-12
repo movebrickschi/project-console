@@ -73,6 +73,7 @@ function setup(commands: Command[], detected: DetectedCommand[] = []): Fixtures 
           maxTotalBytes: 10_485_760,
           maxFilesPerCommand: 8,
         },
+        maxRunsPerCommand: 200,
         defaultStopTimeoutMs: 7_500,
         launchDaemonAtLogin: false,
       },

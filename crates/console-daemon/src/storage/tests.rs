@@ -169,6 +169,7 @@ async fn repositories_round_trip_entities_and_enforce_foreign_keys() {
             max_total_bytes: 100_000_000,
             max_files_per_command: 10,
         },
+        max_runs_per_command: 50,
         default_stop_timeout_ms: 8_000,
         launch_daemon_at_login: true,
     };
@@ -251,6 +252,101 @@ async fn failed_reorder_rolls_back_the_whole_transaction() {
             .collect::<Vec<_>>(),
         vec![first.id, second.id]
     );
+}
+
+#[tokio::test]
+async fn pruning_keeps_the_newest_runs_per_command_and_spares_active_ones() {
+    let storage = Storage::open_in_memory().expect("database should open");
+    let repositories = Repositories::new(storage);
+    let project = repositories
+        .projects
+        .insert(project("project-1", "C:/work/project-1"))
+        .await
+        .expect("project should be inserted");
+    for index in 0..2 {
+        repositories
+            .commands
+            .insert(command(
+                &format!("command-{index}"),
+                project.id.as_str(),
+                index,
+            ))
+            .await
+            .expect("command should be inserted");
+    }
+
+    // Five finished runs per command, oldest first, plus one active run that
+    // the budget must never delete.
+    for command_index in 0..2 {
+        for run_index in 0..5 {
+            repositories
+                .runs
+                .save(Run {
+                    id: format!("command-{command_index}-run-{run_index}").into(),
+                    command_id: format!("command-{command_index}").into(),
+                    pid: None,
+                    state: RunState::Exited,
+                    started_at: timestamp(&format!("1{run_index}")),
+                    ended_at: Some(timestamp(&format!("2{run_index}"))),
+                    exit_code: Some(0),
+                    termination_reason: None,
+                    restart_attempt: 0,
+                })
+                .await
+                .expect("finished run should be stored");
+        }
+    }
+    repositories
+        .runs
+        .save(Run {
+            id: "command-0-active".into(),
+            command_id: "command-0".into(),
+            pid: Some(7),
+            state: RunState::Running,
+            started_at: timestamp("30"),
+            ended_at: None,
+            exit_code: None,
+            termination_reason: None,
+            restart_attempt: 0,
+        })
+        .await
+        .expect("active run should be stored");
+
+    let removed = repositories
+        .runs
+        .prune_finished(2)
+        .await
+        .expect("pruning should succeed");
+    // Four from the command whose active run took a slot, three from the other.
+    assert_eq!(removed.len(), 7, "{removed:?}");
+
+    let first = repositories
+        .runs
+        .list_for_command(&"command-0".into())
+        .await
+        .expect("history should be readable")
+        .into_iter()
+        .map(|run| run.id.0)
+        .collect::<Vec<_>>();
+    // The active run occupies the newest slot, so only one finished run stays.
+    assert_eq!(first, vec!["command-0-active", "command-0-run-4"]);
+
+    let second = repositories
+        .runs
+        .list_for_command(&"command-1".into())
+        .await
+        .expect("history should be readable")
+        .into_iter()
+        .map(|run| run.id.0)
+        .collect::<Vec<_>>();
+    assert_eq!(second, vec!["command-1-run-4", "command-1-run-3"]);
+
+    let again = repositories
+        .runs
+        .prune_finished(2)
+        .await
+        .expect("pruning should be idempotent");
+    assert!(again.is_empty(), "{again:?}");
 }
 
 #[tokio::test]

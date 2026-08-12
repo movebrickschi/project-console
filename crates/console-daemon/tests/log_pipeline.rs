@@ -522,6 +522,7 @@ async fn high_volume_capture_rotates_retains_and_reports_unavailable_sequences()
                     max_total_bytes: 4_096,
                     max_files_per_command: 2,
                 },
+                max_runs_per_command: 200,
                 default_stop_timeout_ms: 10_000,
                 launch_daemon_at_login: false,
             },

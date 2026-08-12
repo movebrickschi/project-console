@@ -276,6 +276,33 @@ impl LogManager {
             .map_err(LogManagerError::Io)
     }
 
+    /// Deletes the stored log segments of one pruned run.
+    ///
+    /// Called after the run row is removed so history retention also reclaims
+    /// the disk space of the runs it drops.
+    pub(crate) async fn remove_run(&self, command_id: &CommandId, run_id: &RunId) {
+        let directory = run_directory(&self.inner.root, command_id, run_id);
+        if !directory.exists() {
+            return;
+        }
+        let cleanup_lock = Arc::clone(&self.inner.cleanup_lock);
+        let removal = task::spawn_blocking(move || {
+            let _guard = lock(&cleanup_lock);
+            fs::remove_dir_all(&directory)
+        })
+        .await;
+        match removal {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(Err(error)) => {
+                warn!(%command_id, %run_id, %error, "failed to remove run log directory");
+            }
+            Err(error) => {
+                warn!(%command_id, %run_id, %error, "run log directory removal task failed");
+            }
+        }
+    }
+
     /// Deletes every stored log segment of a command that no longer exists.
     ///
     /// Called after a command row is removed so deleting configuration also

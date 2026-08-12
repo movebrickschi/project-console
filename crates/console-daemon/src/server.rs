@@ -153,6 +153,7 @@ impl RunningDaemon {
             run_repository,
             command_repository,
             project_repository,
+            settings_repository.clone(),
             events,
             logs.clone(),
             mutations,
@@ -812,8 +813,14 @@ async fn dispatch_frame(
         // Every protocol method is handled above; adding one to `RpcMethod`
         // intentionally breaks this match until the daemon implements it.
         method @ (RpcMethod::SettingsGet | RpcMethod::SettingsUpdate) => {
-            match rpc::settings::dispatch(method, request.params, &state.settings, &state.logs)
-                .await
+            match rpc::settings::dispatch(
+                method,
+                request.params,
+                &state.settings,
+                &state.logs,
+                &state.runs,
+            )
+            .await
             {
                 Ok(result) => success(id, result),
                 Err(error) => failure(Some(id), error),

@@ -12,8 +12,8 @@ use std::{
 };
 
 use console_proto::{
-    Command, CommandId, DomainEvent, LogStream, Project, ProjectId, RestartPolicy, Run, RunId,
-    RunState,
+    Command, CommandId, DEFAULT_MAX_RUNS_PER_COMMAND, DomainEvent, LogStream, Project, ProjectId,
+    RestartPolicy, Run, RunId, RunState,
 };
 use thiserror::Error;
 use tokio::{
@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use super::spawn::{Escalation, SpawnedProcess, TerminationOutcome};
 use crate::{
-    CommandRepository, ProjectRepository, RunRepository, StorageError,
+    CommandRepository, ProjectRepository, RunRepository, SettingsRepository, StorageError,
     clock::utc_now,
     events::DomainEventBus,
     logs::{LogManager, LogSession},
@@ -81,6 +81,7 @@ struct ProcessManagerInner {
     runs: RunRepository,
     commands: CommandRepository,
     projects: ProjectRepository,
+    settings: SettingsRepository,
     events: DomainEventBus,
     logs: LogManager,
     mutations: MutationLock,
@@ -140,6 +141,7 @@ impl ProcessManager {
         runs: RunRepository,
         commands: CommandRepository,
         projects: ProjectRepository,
+        settings: SettingsRepository,
         events: DomainEventBus,
         logs: LogManager,
         mutations: MutationLock,
@@ -149,6 +151,7 @@ impl ProcessManager {
                 runs,
                 commands,
                 projects,
+                settings,
                 events,
                 logs,
                 mutations,
@@ -173,6 +176,8 @@ impl ProcessManager {
         for run in reconciled {
             self.publish(run);
         }
+
+        self.prune_run_history().await;
 
         let mut autostarts = JoinSet::new();
         for command in self.inner.commands.list_autostart().await? {
@@ -1531,10 +1536,39 @@ impl ProcessManager {
         }
         if expected.is_active() && !next.state.is_active() {
             self.log_terminal_state(&next);
+            // Enforced off the actor path: pruning must never delay the
+            // terminal-state publish or the actor shutdown.
+            let manager = self.clone();
+            tokio::spawn(async move { manager.prune_run_history().await });
         }
         *run = next;
         self.publish(run.clone());
         Ok(())
+    }
+
+    /// Applies the configured run-history budget and reclaims the log
+    /// directories of every run it drops. Failures only warn: retention is
+    /// best-effort maintenance and must not break lifecycle operations.
+    pub(crate) async fn prune_run_history(&self) {
+        let keep = match self.inner.settings.get().await {
+            Ok(settings) => settings.map_or(DEFAULT_MAX_RUNS_PER_COMMAND, |settings| {
+                settings.max_runs_per_command
+            }),
+            Err(error) => {
+                warn!(%error, "run history pruning skipped: settings unavailable");
+                return;
+            }
+        };
+        let removed = match self.inner.runs.prune_finished(keep).await {
+            Ok(removed) => removed,
+            Err(error) => {
+                warn!(%error, "run history pruning failed");
+                return;
+            }
+        };
+        for (command_id, run_id) in removed {
+            self.inner.logs.remove_run(&command_id, &run_id).await;
+        }
     }
 
     /// Writes the verdict into the run's own log.

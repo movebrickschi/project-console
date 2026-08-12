@@ -294,6 +294,48 @@ impl RunRepository {
             })
             .await
     }
+
+    /// Deletes finished runs beyond the newest `keep` rows of each command.
+    ///
+    /// Active rows are never deleted and still occupy their recency slot, so a
+    /// command's visible history never exceeds `keep`. Returns the removed
+    /// pairs so the caller can reclaim the matching log directories.
+    pub async fn prune_finished(&self, keep: u32) -> StorageResult<Vec<(CommandId, RunId)>> {
+        self.storage
+            .execute(move |connection| {
+                let transaction =
+                    connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let doomed = {
+                    let mut statement = transaction.prepare(
+                        r#"
+                        SELECT command_id, id FROM (
+                            SELECT command_id, id, state,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY command_id
+                                       ORDER BY started_at DESC, id DESC
+                                   ) AS recency
+                            FROM runs
+                        )
+                        WHERE recency > ?1 AND state IN ('exited', 'failed')
+                        "#,
+                    )?;
+                    statement
+                        .query_map(params![i64::from(keep)], |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                for (_, run_id) in &doomed {
+                    transaction.execute("DELETE FROM runs WHERE id = ?1", params![run_id])?;
+                }
+                transaction.commit()?;
+                Ok(doomed
+                    .into_iter()
+                    .map(|(command_id, run_id)| (command_id.into(), run_id.into()))
+                    .collect())
+            })
+            .await
+    }
 }
 
 fn active_state_sql(alias: Option<&str>) -> String {

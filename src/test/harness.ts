@@ -103,6 +103,7 @@ export function sampleSettings(overrides: Partial<Settings> = {}): Settings {
       maxTotalBytes: 512 * 1024 * 1024,
       maxFilesPerCommand: 64,
     },
+    maxRunsPerCommand: 200,
     defaultStopTimeoutMs: 10_000,
     launchDaemonAtLogin: false,
     ...overrides,
