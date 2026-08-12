@@ -63,6 +63,25 @@ impl From<RpcError> for CommandError {
     }
 }
 
+impl CommandError {
+    /// Reports a host-side failure that has no daemon error behind it.
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self {
+            code: console_proto::ErrorCode::InternalError.value(),
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            code: console_proto::ErrorCode::ServerUnavailable.value(),
+            message: message.into(),
+            data: None,
+        }
+    }
+}
+
 /// Starts the managed client and bridges its streams into the WebView.
 pub fn initialize<R: Runtime>(app: &AppHandle<R>) -> Result<(), ClientError> {
     let paths = AppPaths::discover()?;
@@ -149,19 +168,38 @@ fn resolve_sidecar() -> Option<PathBuf> {
 ///
 /// Used by the tray, which has no WebView to route the RPC through.
 pub async fn request_shutdown<R: Runtime>(app: &AppHandle<R>) -> Result<(), CommandError> {
-    let Some(manager) = app.try_state::<DaemonClientManager>() else {
-        return Err(CommandError {
-            code: console_proto::ErrorCode::ServerUnavailable.value(),
-            message: "the daemon client was never initialized".to_owned(),
-            data: None,
-        });
-    };
-    let client = manager.client().clone();
-    client
+    client_of(app)?
         .call(RpcMethod::SystemShutdown, json!({ "force": false }))
         .await
         .map(|_| ())
         .map_err(CommandError::from)
+}
+
+/// Resolves a project's root directory through the daemon.
+///
+/// The host never accepts a path from the WebView: only a directory the daemon
+/// already has on file can be handed to the file manager or a terminal.
+pub async fn project_root<R: Runtime>(
+    app: &AppHandle<R>,
+    project_id: &str,
+) -> Result<PathBuf, CommandError> {
+    let result = client_of(app)?
+        .call(RpcMethod::ProjectsGet, json!({ "projectId": project_id }))
+        .await
+        .map_err(CommandError::from)?;
+    result
+        .get("project")
+        .and_then(|project| project.get("rootPath"))
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| CommandError::internal("the daemon returned a project without a root path"))
+}
+
+fn client_of<R: Runtime>(app: &AppHandle<R>) -> Result<DaemonClient, CommandError> {
+    app.try_state::<DaemonClientManager>()
+        .map(|manager| manager.client().clone())
+        .ok_or_else(|| CommandError::unavailable("the daemon client was never initialized"))
 }
 
 /// Returns the current connection status without touching the daemon.

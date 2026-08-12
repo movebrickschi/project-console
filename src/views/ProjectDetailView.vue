@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 
+import { openProjectLocation, type ProjectLocationTarget } from "../api/client";
 import { toDaemonError } from "../api/errors";
 import type { Command } from "../api/generated";
 import CommandsPanel from "../components/CommandsPanel.vue";
@@ -72,6 +73,30 @@ const confirmCopy = computed(() => {
   }
 });
 
+async function openLocation(target: ProjectLocationTarget): Promise<void> {
+  if (project.value === null) {
+    return;
+  }
+  try {
+    await openProjectLocation(project.value.id, target);
+  } catch (caught) {
+    ui.reportError(toDaemonError(caught), "打开失败");
+  }
+}
+
+async function copyPath(): Promise<void> {
+  const target = project.value;
+  if (target === null) {
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(target.rootPath);
+    ui.notify("success", "路径已复制");
+  } catch {
+    ui.notify("info", "无法访问剪贴板，请手动复制路径");
+  }
+}
+
 async function load(): Promise<void> {
   if (props.projectId === "") {
     return;
@@ -131,7 +156,26 @@ watch(() => props.projectId, () => void load());
       <header class="head">
         <div class="head-main">
           <h1>{{ project.name }}</h1>
-          <p class="muted mono path" :title="project.rootPath">{{ project.rootPath }}</p>
+          <div class="path-row">
+            <p class="muted mono path" :title="project.rootPath">{{ project.rootPath }}</p>
+            <button
+              type="button"
+              class="button button--small button--ghost"
+              @click="openLocation('fileManager')"
+            >
+              目录
+            </button>
+            <button
+              type="button"
+              class="button button--small button--ghost"
+              @click="openLocation('terminal')"
+            >
+              终端
+            </button>
+            <button type="button" class="button button--small button--ghost" @click="copyPath">
+              复制路径
+            </button>
+          </div>
           <p v-if="project.description" class="description">{{ project.description }}</p>
           <div class="row row--wrap">
             <span v-if="project.archived" class="tag tag--warn">已归档</span>
@@ -254,6 +298,19 @@ watch(() => props.projectId, () => void load());
 
 .path {
   overflow-wrap: anywhere;
+}
+
+.path-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.path-row .path {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
 }
 
 .description {

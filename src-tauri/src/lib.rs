@@ -8,6 +8,7 @@
 
 mod autostart;
 mod daemon;
+mod locate;
 mod tray;
 
 use tauri::{Manager as _, WindowEvent};
@@ -44,6 +45,7 @@ pub fn run() {
             daemon::daemon_status,
             daemon::daemon_reconnect,
             daemon::daemon_call,
+            locate::open_project_location,
             set_launch_at_login,
             launch_at_login_enabled
         ])

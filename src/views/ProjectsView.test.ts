@@ -304,6 +304,21 @@ describe("ProjectsView", () => {
     expect(wrapper.text()).not.toContain("加载更多");
   });
 
+  it("asks the host to open the project directory by id, never by path", async () => {
+    const fixtures = setup([sampleProject()]);
+    const wrapper = await mountView();
+
+    const buttons = wrapper.findAll("li button");
+    await buttons.find((button) => button.text() === "目录")?.trigger("click");
+    await buttons.find((button) => button.text() === "终端")?.trigger("click");
+    await flushPromises();
+
+    expect(fixtures.host.locationOpens).toEqual([
+      { projectId: "project-1", target: "fileManager" },
+      { projectId: "project-1", target: "terminal" },
+    ]);
+  });
+
   it("warns that archiving retires the pin", async () => {
     setup([sampleProject({ id: "project-1", name: "阿尔法", pinned: true })]);
     const wrapper = await mountView();

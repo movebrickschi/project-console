@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
 
+import { openProjectLocation, type ProjectLocationTarget } from "../api/client";
 import { toDaemonError } from "../api/errors";
 import type { Project, ProjectArchiveFilter, ProjectSort } from "../api/generated";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
@@ -89,6 +90,23 @@ async function togglePin(project: Project): Promise<void> {
     ui.reportError(toDaemonError(caught), "操作失败");
   } finally {
     pinning.value = null;
+  }
+}
+
+async function openLocation(project: Project, target: ProjectLocationTarget): Promise<void> {
+  try {
+    await openProjectLocation(project.id, target);
+  } catch (caught) {
+    ui.reportError(toDaemonError(caught), "打开失败");
+  }
+}
+
+async function copyPath(project: Project): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(project.rootPath);
+    ui.notify("success", "路径已复制");
+  } catch {
+    ui.notify("info", "无法访问剪贴板，请手动复制路径");
   }
 }
 
@@ -286,7 +304,32 @@ onMounted(() => {
             </button>
           </div>
         </div>
-        <p class="muted mono truncate" :title="project.rootPath">{{ project.rootPath }}</p>
+        <div class="path-row">
+          <p class="muted mono truncate" :title="project.rootPath">{{ project.rootPath }}</p>
+          <button
+            type="button"
+            class="button button--small button--ghost"
+            :title="`在资源管理器中打开 ${project.rootPath}`"
+            @click="openLocation(project, 'fileManager')"
+          >
+            目录
+          </button>
+          <button
+            type="button"
+            class="button button--small button--ghost"
+            :title="`在终端中打开 ${project.rootPath}`"
+            @click="openLocation(project, 'terminal')"
+          >
+            终端
+          </button>
+          <button
+            type="button"
+            class="button button--small button--ghost"
+            @click="copyPath(project)"
+          >
+            复制路径
+          </button>
+        </div>
         <p v-if="project.description" class="item-description">{{ project.description }}</p>
         <div v-if="project.tags.length > 0" class="row row--wrap">
           <span v-for="tag in project.tags" :key="tag" class="tag">{{ tag }}</span>
@@ -432,6 +475,19 @@ onMounted(() => {
 
 .item-description {
   font-size: 13px;
+}
+
+.path-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Lets the path shrink and ellipsize instead of pushing the buttons out. */
+.path-row p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
 }
 
 .more {
