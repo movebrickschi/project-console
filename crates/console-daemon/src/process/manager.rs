@@ -35,7 +35,14 @@ use crate::{
 
 const MAX_LIST_LIMIT: u32 = 1_000;
 const ACTOR_CHANNEL_CAPACITY: usize = 8;
-const ACTOR_POLL_INTERVAL: Duration = Duration::from_millis(25);
+/// How often an actor asks whether its process has exited.
+///
+/// This is a wakeup per running service for as long as it runs, on a daemon
+/// meant to stay up all day: at 25ms it cost measurable idle CPU per service
+/// while buying nothing a person can perceive. The only thing it delays is how
+/// soon a finished run is reported, and 100ms is below the threshold where a
+/// badge update reads as anything but immediate.
+const ACTOR_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CONTROL_REPLY_MARGIN: Duration = Duration::from_secs(15);
 const SHUTDOWN_PROCESS_GRACE: Duration = Duration::from_secs(5);
 const SHUTDOWN_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);

@@ -22,6 +22,9 @@ export default defineConfig({
   },
   build: {
     target: "es2022",
-    sourcemap: true,
+    // Only `vite build` reads this; the dev server keeps its own maps either
+    // way. The binary embeds all of `dist` and release builds ship no devtools
+    // to read a map with, so shipping them only inflates the exe.
+    sourcemap: false,
   },
 });
