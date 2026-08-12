@@ -3,13 +3,9 @@
 use std::{
     cmp::Ordering,
     collections::HashSet,
-    fs,
-    io::{self, Read},
+    fs, io,
     path::{Path, PathBuf},
-    process::{Command as ProcessCommand, Stdio},
     sync::Arc,
-    thread,
-    time::{Duration, Instant},
 };
 
 use console_proto::{
@@ -36,8 +32,6 @@ const MAX_TAG_CHARS: usize = 50;
 const MAX_QUERY_CHARS: usize = 200;
 const MAX_LIST_LIMIT: u32 = 200;
 const GIT_PROBE_CONCURRENCY: usize = 8;
-const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
-const GIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub(crate) type ProjectServiceResult<T> = Result<T, ProjectServiceError>;
 
@@ -81,7 +75,7 @@ impl ProjectService {
             repository,
             commands,
             events,
-            git_probe: Arc::new(ProcessGitProbe),
+            git_probe: Arc::new(MetadataGitProbe),
             mutations,
         }
     }
@@ -707,98 +701,138 @@ trait GitProbe: Send + Sync {
     fn inspect(&self, root: &Path) -> Option<GitInfo>;
 }
 
-struct ProcessGitProbe;
+/// Reads Git metadata straight off disk instead of shelling out.
+///
+/// The list refreshes on every keystroke of the search box, so a probe that
+/// spawned `git` produced up to four processes per project per refresh. On
+/// Windows those cost milliseconds each even without a console, which is what
+/// made large lists feel slow; reading the handful of files git would have
+/// read itself keeps the whole sweep in the microsecond range.
+struct MetadataGitProbe;
 
-impl GitProbe for ProcessGitProbe {
+impl GitProbe for MetadataGitProbe {
     fn inspect(&self, root: &Path) -> Option<GitInfo> {
-        let repository = match git_value(root, &["rev-parse", "--is-inside-work-tree"]) {
-            Ok(Some(value)) => value == "true",
-            Ok(None) => false,
-            Err(_) => return None,
-        };
-        if !repository {
+        let Some(git_dir) = discover_git_dir(root) else {
             return Some(GitInfo {
                 is_repository: false,
                 branch: None,
                 remote_url: None,
             });
-        }
-
-        let branch = git_value(root, &["symbolic-ref", "--short", "-q", "HEAD"])
-            .ok()
-            .flatten();
-        let remote_url = git_value(root, &["config", "--get", "remote.origin.url"])
-            .ok()
-            .flatten()
-            .or_else(|| first_remote_url(root));
+        };
+        // Worktrees keep HEAD in their own directory but share the config.
+        let common_dir = common_git_dir(&git_dir);
         Some(GitInfo {
             is_repository: true,
-            branch,
-            remote_url,
+            branch: read_branch(&git_dir),
+            remote_url: read_remote_url(&common_dir),
         })
     }
 }
 
-fn first_remote_url(root: &Path) -> Option<String> {
-    let remote = git_value(root, &["remote"])
-        .ok()
-        .flatten()?
-        .lines()
-        .next()?
-        .to_owned();
-    git_value(root, &["remote", "get-url", &remote])
-        .ok()
-        .flatten()
+/// Walks up from `root` the way git does, so a package inside a repository is
+/// still reported with that repository's branch.
+fn discover_git_dir(root: &Path) -> Option<PathBuf> {
+    let mut current = Some(root);
+    while let Some(directory) = current {
+        let candidate = directory.join(".git");
+        match fs::metadata(&candidate) {
+            Ok(metadata) if metadata.is_dir() => return Some(candidate),
+            // A worktree or submodule leaves a file pointing at the real one.
+            Ok(metadata) if metadata.is_file() => {
+                return read_gitdir_pointer(&candidate, directory);
+            }
+            _ => {}
+        }
+        current = directory.parent();
+    }
+    None
 }
 
-/// Runs `git` without giving it a console.
-///
-/// The daemon is launched detached, so it has no console of its own. Windows
-/// would then allocate a fresh one for every console child, which costs well
-/// over a second each — enough for these probes to hit their timeout and for
-/// the GUI to show no Git information at all.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn git_value(root: &Path, args: &[&str]) -> io::Result<Option<String>> {
-    let mut command = ProcessCommand::new("git");
-    command
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        command.creation_flags(CREATE_NO_WINDOW);
+fn read_gitdir_pointer(pointer: &Path, base: &Path) -> Option<PathBuf> {
+    let contents = fs::read_to_string(pointer).ok()?;
+    let target = contents.trim().strip_prefix("gitdir:")?.trim();
+    if target.is_empty() {
+        return None;
     }
-    let mut child = command.spawn()?;
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if started.elapsed() >= GIT_COMMAND_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Git metadata probe timed out",
-            ));
-        }
-        thread::sleep(GIT_POLL_INTERVAL);
+    let target = PathBuf::from(target);
+    Some(if target.is_absolute() {
+        target
+    } else {
+        base.join(target)
+    })
+}
+
+fn common_git_dir(git_dir: &Path) -> PathBuf {
+    let Ok(contents) = fs::read_to_string(git_dir.join("commondir")) else {
+        return git_dir.to_path_buf();
     };
-    if !status.success() {
-        return Ok(None);
+    let target = PathBuf::from(contents.trim());
+    if target.as_os_str().is_empty() {
+        return git_dir.to_path_buf();
     }
+    if target.is_absolute() {
+        target
+    } else {
+        git_dir.join(target)
+    }
+}
 
-    let mut output = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        stdout.read_to_end(&mut output)?;
+/// Returns the checked-out branch, or `None` when HEAD is detached — the same
+/// answer `git symbolic-ref -q` gave.
+fn read_branch(git_dir: &Path) -> Option<String> {
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let reference = head.trim().strip_prefix("ref:")?.trim();
+    let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+    (!branch.is_empty()).then(|| branch.to_owned())
+}
+
+/// Prefers `origin`, falling back to whichever remote is declared first.
+fn read_remote_url(common_dir: &Path) -> Option<String> {
+    let config = fs::read_to_string(common_dir.join("config")).ok()?;
+    let mut first = None;
+    for (name, url) in remote_urls(&config) {
+        if name == "origin" {
+            return Some(url);
+        }
+        first.get_or_insert(url);
     }
-    let value = String::from_utf8_lossy(&output).trim().to_owned();
-    Ok((!value.is_empty()).then_some(value))
+    first
+}
+
+/// Extracts `[remote "<name>"] url = <value>` pairs in declaration order.
+fn remote_urls(config: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut section = None;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = remote_section_name(header);
+            continue;
+        }
+        let Some(name) = section.clone() else {
+            continue;
+        };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "url" {
+            continue;
+        }
+        let value = value.trim().trim_matches('"');
+        if !value.is_empty() {
+            found.push((name, value.to_owned()));
+            section = None;
+        }
+    }
+    found
+}
+
+fn remote_section_name(header: &str) -> Option<String> {
+    let rest = header.trim().strip_prefix("remote")?.trim_start();
+    Some(rest.trim_matches('"').to_owned())
 }
 
 #[cfg(test)]
@@ -1432,5 +1466,93 @@ mod tests {
             })
         ));
         assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    const CONFIG: &str = "\
+[core]
+\trepositoryformatversion = 0
+# a comment
+[remote \"upstream\"]
+\turl = https://example.invalid/upstream.git
+\tfetch = +refs/heads/*:refs/remotes/upstream/*
+[remote \"origin\"]
+\turl = https://example.invalid/origin.git
+";
+
+    #[test]
+    fn git_metadata_is_read_off_disk_without_running_git() {
+        let root = TemporaryRoot::new();
+        let probe = MetadataGitProbe;
+
+        let plain = root.directory("plain");
+        let info = probe
+            .inspect(&plain)
+            .expect("a non-repository still answers");
+        assert!(!info.is_repository);
+        assert_eq!(info.branch, None);
+
+        let repository = root.directory("repository");
+        let git_dir = root.directory("repository/.git");
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/feature/login\n")
+            .expect("HEAD should be written");
+        fs::write(git_dir.join("config"), CONFIG).expect("config should be written");
+
+        let info = probe.inspect(&repository).expect("a repository answers");
+        assert!(info.is_repository);
+        assert_eq!(info.branch.as_deref(), Some("feature/login"));
+        // origin wins even though upstream is declared first.
+        assert_eq!(
+            info.remote_url.as_deref(),
+            Some("https://example.invalid/origin.git")
+        );
+
+        // A package inside the repository reports the same repository.
+        let nested = root.directory("repository/packages/app");
+        let info = probe.inspect(&nested).expect("a nested directory answers");
+        assert!(info.is_repository);
+        assert_eq!(info.branch.as_deref(), Some("feature/login"));
+
+        // Detached HEAD has no branch, which is what `symbolic-ref -q` reported.
+        fs::write(
+            git_dir.join("HEAD"),
+            "9f1c3a4e5b6d7c8a9b0c1d2e3f4a5b6c7d8e9f01\n",
+        )
+        .expect("HEAD should be rewritten");
+        let info = probe.inspect(&repository).expect("a repository answers");
+        assert!(info.is_repository);
+        assert_eq!(info.branch, None);
+    }
+
+    #[test]
+    fn a_worktree_reports_its_own_branch_and_the_shared_remote() {
+        let root = TemporaryRoot::new();
+        let probe = MetadataGitProbe;
+
+        let main_git_dir = root.directory("main/.git");
+        fs::write(main_git_dir.join("HEAD"), "ref: refs/heads/main\n")
+            .expect("HEAD should be written");
+        fs::write(main_git_dir.join("config"), CONFIG).expect("config should be written");
+
+        let worktree_git_dir = root.directory("main/.git/worktrees/review");
+        fs::write(worktree_git_dir.join("HEAD"), "ref: refs/heads/review\n")
+            .expect("worktree HEAD should be written");
+        fs::write(worktree_git_dir.join("commondir"), "../..\n")
+            .expect("commondir should be written");
+
+        let worktree = root.directory("review");
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", worktree_git_dir.display()),
+        )
+        .expect("the worktree pointer should be written");
+
+        let info = probe.inspect(&worktree).expect("a worktree answers");
+        assert!(info.is_repository);
+        assert_eq!(info.branch.as_deref(), Some("review"));
+        // The remote lives in the main repository's shared config.
+        assert_eq!(
+            info.remote_url.as_deref(),
+            Some("https://example.invalid/origin.git")
+        );
     }
 }
