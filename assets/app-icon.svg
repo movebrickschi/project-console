@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Project Console">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#26344d" />
+      <stop offset="1" stop-color="#111827" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff8a70" />
+      <stop offset="1" stop-color="#e85d3f" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#background)" />
+  <path d="M126 134h156c66 0 108 38 108 96s-42 96-108 96h-70v52h-86V134Zm86 72v54h62c19 0 30-10 30-27s-11-27-30-27h-62Z" fill="#f8fafc" />
+  <rect x="302" y="302" width="84" height="84" rx="24" fill="url(#accent)" />
+  <path d="m326 330 17 14-17 14M347 359h17" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

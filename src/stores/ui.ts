@@ -1,0 +1,87 @@
+import { defineStore } from "pinia";
+import { ref } from "vue";
+
+import type { DaemonError } from "../api/errors";
+import type { ThemePreference } from "../api/generated";
+
+export type ToastKind = "error" | "success" | "info";
+
+export interface Toast {
+  id: number;
+  kind: ToastKind;
+  message: string;
+  detail?: string;
+}
+
+const TOAST_TIMEOUT_MS = 6_000;
+const MAX_TOASTS = 4;
+
+type ResolvedTheme = "light" | "dark";
+
+/** Global, view-independent feedback and theme application. */
+export const useUiStore = defineStore("ui", () => {
+  const toasts = ref<Toast[]>([]);
+  const preference = ref<ThemePreference>("system");
+  const resolvedTheme = ref<ResolvedTheme>("light");
+
+  let nextToastId = 1;
+  let systemQuery: MediaQueryList | null = null;
+
+  function dismiss(id: number): void {
+    toasts.value = toasts.value.filter((toast) => toast.id !== id);
+  }
+
+  function notify(kind: ToastKind, message: string, detail?: string): number {
+    const id = nextToastId;
+    nextToastId += 1;
+    const toast: Toast = { id, kind, message, ...(detail === undefined ? {} : { detail }) };
+    toasts.value = [...toasts.value, toast].slice(-MAX_TOASTS);
+    if (kind !== "error") {
+      window.setTimeout(() => dismiss(id), TOAST_TIMEOUT_MS);
+    }
+    return id;
+  }
+
+  /** Surfaces a daemon failure without losing its diagnostic detail. */
+  function reportError(error: DaemonError, context?: string): void {
+    const message = context === undefined ? error.message : `${context}：${error.message}`;
+    notify("error", message, `错误码 ${error.code}`);
+  }
+
+  function applyResolvedTheme(theme: ResolvedTheme): void {
+    resolvedTheme.value = theme;
+    document.documentElement.dataset["theme"] = theme;
+  }
+
+  function systemTheme(): ResolvedTheme {
+    return systemQuery?.matches === true ? "dark" : "light";
+  }
+
+  function resolve(): void {
+    applyResolvedTheme(preference.value === "system" ? systemTheme() : preference.value);
+  }
+
+  /** Applies a theme preference and keeps following the OS while set to system. */
+  function setThemePreference(next: ThemePreference): void {
+    preference.value = next;
+    if (systemQuery === null && typeof window.matchMedia === "function") {
+      systemQuery = window.matchMedia("(prefers-color-scheme: dark)");
+      systemQuery.addEventListener("change", () => {
+        if (preference.value === "system") {
+          resolve();
+        }
+      });
+    }
+    resolve();
+  }
+
+  return {
+    toasts,
+    preference,
+    resolvedTheme,
+    notify,
+    reportError,
+    dismiss,
+    setThemePreference,
+  };
+});

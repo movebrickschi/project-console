@@ -1,0 +1,38 @@
+[package]
+name = "project-console"
+description = "Project Console desktop application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[lib]
+name = "project_console_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "project-console"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.6.3", features = [] }
+
+[dependencies]
+console-client = { path = "../crates/console-client" }
+console-proto = { path = "../crates/console-proto" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+tauri = { version = "=2.11.5", features = [] }
+tauri-plugin-dialog = "=2.7.2"
+tauri-plugin-opener = "=2.5.4"
+tokio = { version = "=1.53.1", features = ["sync"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "=0.55.0"
+
+[lints]
+workspace = true

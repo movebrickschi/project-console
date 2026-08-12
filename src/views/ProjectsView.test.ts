@@ -1,0 +1,294 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { describe, expect, it } from "vitest";
+
+import type { CreateProjectParams, ListProjectsParams, Project } from "../api/generated";
+import { installFakeHost, sampleProject, type FakeHost } from "../test/harness";
+import { setDirectoryPickerResult } from "../test/tauri-dialog";
+import ProjectsView from "./ProjectsView.vue";
+
+interface ProjectFixtures {
+  host: FakeHost;
+  listParams: ListProjectsParams[];
+  created: CreateProjectParams[];
+  archived: string[];
+  pinned: { projectId: string; pinned: boolean }[];
+  deleted: { projectId: string; permanent: boolean }[];
+}
+
+function setup(items: Project[]): ProjectFixtures {
+  const listParams: ListProjectsParams[] = [];
+  const created: CreateProjectParams[] = [];
+  const archived: string[] = [];
+  const pinned: { projectId: string; pinned: boolean }[] = [];
+  const deleted: { projectId: string; permanent: boolean }[] = [];
+  let store = [...items];
+
+  const host = installFakeHost({
+    "projects.list": (params: ListProjectsParams) => {
+      listParams.push(params);
+      const query = params.query?.toLocaleLowerCase() ?? null;
+      const filtered = store.filter((project) => {
+        if (params.archived === "active" && project.archived) {
+          return false;
+        }
+        if (params.archived === "archived" && !project.archived) {
+          return false;
+        }
+        if (query !== null && !project.name.toLocaleLowerCase().includes(query)) {
+          return false;
+        }
+        return params.tags.every((tag) => project.tags.includes(tag));
+      });
+      // Mirrors the daemon: pinned projects lead whatever order was asked for.
+      const ordered = [...filtered].sort(
+        (left, right) => Number(right.pinned) - Number(left.pinned),
+      );
+      return { items: ordered, total: ordered.length };
+    },
+    "projects.create": (params: CreateProjectParams) => {
+      created.push(params);
+      const project = sampleProject({
+        id: `project-${store.length + 1}`,
+        name: params.name,
+        rootPath: params.rootPath,
+        description: params.description,
+        tags: params.tags,
+      });
+      store = [...store, project];
+      return { project };
+    },
+    "projects.archive": (params: { projectId: string }) => {
+      archived.push(params.projectId);
+      store = store.map((project) =>
+        project.id === params.projectId ? { ...project, archived: true } : project,
+      );
+      return { project: store.find((project) => project.id === params.projectId) };
+    },
+    "projects.setPinned": (params: { projectId: string; pinned: boolean }) => {
+      pinned.push(params);
+      store = store.map((project) =>
+        project.id === params.projectId ? { ...project, pinned: params.pinned } : project,
+      );
+      return { project: store.find((project) => project.id === params.projectId) };
+    },
+    "projects.delete": (params: { projectId: string; permanent: boolean }) => {
+      deleted.push(params);
+      store = store.filter((project) => project.id !== params.projectId);
+      return { deleted: params.permanent };
+    },
+  });
+
+  return { host, listParams, created, archived, pinned, deleted };
+}
+
+async function mountView() {
+  const wrapper = mount(ProjectsView, {
+    global: { stubs: { RouterLink: { template: "<a><slot /></a>" } } },
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+describe("ProjectsView", () => {
+  it("lists projects with git and archive markers", async () => {
+    setup([
+      sampleProject(),
+      sampleProject({
+        id: "project-2",
+        name: "归档项目",
+        archived: true,
+        tags: ["legacy"],
+        git: null,
+      }),
+    ]);
+
+    const wrapper = await mountView();
+
+    expect(wrapper.text()).toContain("示例项目");
+    expect(wrapper.text()).toContain("main");
+    expect(wrapper.text()).not.toContain("归档项目");
+    expect(wrapper.text()).toContain("共 1 个项目");
+  });
+
+  it("sends search, tag and archive filters to the daemon", async () => {
+    const fixtures = setup([
+      sampleProject(),
+      sampleProject({ id: "project-2", name: "另一个项目", tags: ["web"] }),
+    ]);
+
+    const wrapper = await mountView();
+    fixtures.listParams.length = 0;
+
+    await wrapper.get("#project-search").setValue("另一个");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await flushPromises();
+
+    const latest = fixtures.listParams.at(-1);
+    expect(latest?.query).toBe("另一个");
+    expect(wrapper.text()).toContain("另一个项目");
+    expect(wrapper.text()).not.toContain("示例项目");
+
+    await wrapper.get("#project-archive-filter").setValue("archived");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await flushPromises();
+    expect(fixtures.listParams.at(-1)?.archived).toBe("archived");
+    expect(wrapper.text()).toContain("没有符合条件的项目");
+
+    await wrapper.get("#project-sort").setValue("updatedAt");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await flushPromises();
+    expect(fixtures.listParams.at(-1)?.sort).toBe("updatedAt");
+  });
+
+  it("shows the first-run empty state and creates a project through the form", async () => {
+    const fixtures = setup([]);
+    setDirectoryPickerResult("D:/work/new-project");
+
+    const wrapper = await mountView();
+    expect(wrapper.text()).toContain("还没有登记项目");
+
+    await wrapper.get("button.button--primary").trigger("click");
+    await flushPromises();
+
+    // Submitting an incomplete form must not reach the daemon.
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(wrapper.text()).toContain("请填写项目名称");
+    expect(fixtures.created).toHaveLength(0);
+
+    await wrapper.get("#project-name").setValue("新项目");
+    const browse = wrapper
+      .findAll("form button")
+      .find((button) => button.text() === "选择目录…");
+    await browse?.trigger("click");
+    await flushPromises();
+    expect((wrapper.get("#project-root").element as HTMLInputElement).value).toBe(
+      "D:/work/new-project",
+    );
+
+    await wrapper.get("#project-tags").setValue("rust");
+    await wrapper.get("#project-tags").trigger("keydown", { key: "Enter" });
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(fixtures.created).toEqual([
+      {
+        name: "新项目",
+        rootPath: "D:/work/new-project",
+        description: "",
+        tags: ["rust"],
+      },
+    ]);
+    expect(wrapper.text()).toContain("新项目");
+  });
+
+  it("surfaces daemon field errors inside the form", async () => {
+    const fixtures = setup([]);
+    fixtures.host.setHandlers({
+      "projects.create": () => {
+        throw {
+          code: -32022,
+          message: "directory does not exist or is not accessible",
+          data: { field: "rootPath" },
+        };
+      },
+    });
+
+    const wrapper = await mountView();
+    await wrapper.get("button.button--primary").trigger("click");
+    await flushPromises();
+    await wrapper.get("#project-name").setValue("坏目录");
+    await wrapper.get("#project-root").setValue("D:/missing");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(wrapper.get("#project-root-error").text()).toContain("directory does not exist");
+    expect(wrapper.get("#project-root").attributes("aria-invalid")).toBe("true");
+  });
+
+  it("requires confirmation before archiving and permanently deleting", async () => {
+    const fixtures = setup([sampleProject()]);
+    const wrapper = await mountView();
+
+    // Cancelling a destructive confirmation must never reach the daemon.
+    const deleteButton = wrapper
+      .findAll("li button")
+      .find((button) => button.text() === "删除");
+    await deleteButton?.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("永久删除项目");
+
+    const cancel = wrapper.findAll("[role='dialog'] button").at(0);
+    await cancel?.trigger("click");
+    await flushPromises();
+    expect(fixtures.deleted).toHaveLength(0);
+    expect(wrapper.find("[role='dialog']").exists()).toBe(false);
+
+    const archiveButton = wrapper
+      .findAll("li button")
+      .find((button) => button.text() === "归档");
+    await archiveButton?.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("归档项目");
+    expect(fixtures.archived).toHaveLength(0);
+
+    const dialogButtons = wrapper.findAll("[role='dialog'] button");
+    await dialogButtons.at(-1)?.trigger("click");
+    await flushPromises();
+    expect(fixtures.archived).toEqual(["project-1"]);
+    // The archived project leaves the default (active) list.
+    expect(wrapper.findAll("li.item")).toHaveLength(0);
+  });
+
+  it("pins a project to the top of the list without confirmation", async () => {
+    const fixtures = setup([
+      sampleProject({ id: "project-1", name: "阿尔法" }),
+      sampleProject({ id: "project-2", name: "贝塔" }),
+    ]);
+    const wrapper = await mountView();
+
+    const secondCard = wrapper.findAll("li.item").at(1);
+    const pin = secondCard?.findAll("button").find((button) => button.text() === "置顶");
+    await pin?.trigger("click");
+    await flushPromises();
+
+    expect(fixtures.pinned).toEqual([{ projectId: "project-2", pinned: true }]);
+
+    const cards = wrapper.findAll("li.item");
+    expect(cards.at(0)?.text()).toContain("贝塔");
+    expect(cards.at(0)?.text()).toContain("已置顶");
+    expect(cards.at(0)?.findAll("button").at(0)?.text()).toBe("取消置顶");
+
+    await cards.at(0)?.findAll("button").at(0)?.trigger("click");
+    await flushPromises();
+
+    expect(fixtures.pinned.at(-1)).toEqual({ projectId: "project-2", pinned: false });
+    expect(wrapper.findAll("li.item").at(0)?.text()).not.toContain("已置顶");
+  });
+
+  it("offers no pin control on archived projects", async () => {
+    setup([sampleProject({ id: "project-1", name: "旧项目", archived: true })]);
+    const wrapper = await mountView();
+
+    await wrapper.get("#project-archive-filter").setValue("archived");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await flushPromises();
+
+    const card = wrapper.get("li.item");
+    expect(card.text()).toContain("已归档");
+    const labels = card.findAll("button").map((button) => button.text());
+    expect(labels).not.toContain("置顶");
+    expect(labels).toContain("恢复");
+  });
+
+  it("warns that archiving retires the pin", async () => {
+    setup([sampleProject({ id: "project-1", name: "阿尔法", pinned: true })]);
+    const wrapper = await mountView();
+
+    const archive = wrapper.findAll("li button").find((button) => button.text() === "归档");
+    await archive?.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get("[role='dialog']").text()).toContain("取消置顶");
+  });
+});

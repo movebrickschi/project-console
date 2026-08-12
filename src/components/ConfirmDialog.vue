@@ -1,0 +1,111 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    title: string;
+    message: string;
+    detail?: string;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    danger?: boolean;
+    busy?: boolean;
+  }>(),
+  { confirmLabel: "确认", cancelLabel: "取消", danger: false, busy: false },
+);
+
+const emit = defineEmits<{ confirm: []; cancel: [] }>();
+
+const confirmButton = ref<HTMLButtonElement | null>(null);
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!props.open) {
+    return;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    emit("cancel");
+  }
+}
+
+onMounted(() => window.addEventListener("keydown", onKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
+
+watch(
+  () => props.open,
+  (open) => {
+    if (open) {
+      window.setTimeout(() => confirmButton.value?.focus(), 0);
+    }
+  },
+);
+</script>
+
+<template>
+  <Transition name="dialog">
+    <div v-if="open" class="overlay" @click.self="emit('cancel')">
+      <div
+        class="dialog card"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="title"
+      >
+        <h2>{{ title }}</h2>
+        <p class="dialog-message">{{ message }}</p>
+        <p v-if="detail" class="muted dialog-detail">{{ detail }}</p>
+        <div class="dialog-actions">
+          <button type="button" class="button" :disabled="busy" @click="emit('cancel')">
+            {{ cancelLabel }}
+          </button>
+          <button
+            ref="confirmButton"
+            type="button"
+            class="button"
+            :class="danger ? 'button--danger' : 'button--primary'"
+            :disabled="busy"
+            @click="emit('confirm')"
+          >
+            {{ busy ? "处理中…" : confirmLabel }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </Transition>
+</template>
+
+<style scoped>
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: rgba(9, 13, 20, 0.45);
+}
+
+.dialog {
+  display: grid;
+  gap: var(--space-3);
+  width: min(460px, 100%);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-lg);
+}
+
+.dialog-message {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.dialog-detail {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+</style>

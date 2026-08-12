@@ -1,0 +1,162 @@
+# 项目控制台
+
+面向本地开发者的桌面控制台：集中登记项目、维护项目命令、启动与停止后台服务、观察运行状态并查看日志。
+
+界面（Tauri 2 + Vue 3）与状态（Rust 守护进程 + SQLite）分离：**GUI 关闭后，已启动的服务继续运行**。
+
+只想启动、打包或用免安装版，不改代码的话，直接看 [docs/构建与使用.md](docs/构建与使用.md)。
+
+## 架构
+
+```text
+project-console (Tauri GUI)  ──IPC──▶  project-console-daemon (sidecar)
+  Vue 3 + Pinia + Router                  SQLite / 进程树 / 日志 / 事件
+```
+
+| Crate / 目录 | 职责 |
+| --- | --- |
+| `crates/console-proto` | Rust/TS 共享协议模型、错误码、OS 路径发现 |
+| `crates/console-client` | 原生 daemon 客户端：发现、拉起 sidecar、握手、重连、请求关联（不依赖 Tauri / SQLite） |
+| `crates/console-daemon` | 常驻守护进程：SQLite、进程管理、日志管道、事件总线 |
+| `src-tauri` | Tauri 宿主：managed 客户端、三个命令、事件桥接 |
+| `src` | Vue 前端：stores、视图、日志查看器 |
+
+- SQLite 连接与子进程句柄只存在于守护进程；GUI 只通过 IPC 读写。
+- 会话凭据（`runtime.json` 中的 token）只存在于 Rust 侧，永不进入 WebView。
+- 数据位置：Windows `%LOCALAPPDATA%\ProjectConsole`，Unix `$XDG_DATA_HOME/project-console`（可用 `PROJECT_CONSOLE_DATA_DIR` 覆盖）。
+- 界面动效有统一的时长与曲线约定，也明确写了哪些地方**故意不加**；动 UI 之前先看 [docs/界面动效.md](docs/界面动效.md)。
+
+## 环境要求
+
+- Rust 1.85+（workspace edition 2024）
+- Node.js 20+ 与 pnpm 10（`packageManager` 已固定版本）
+- Windows 需要 WebView2 运行时（安装包会按需下载）；Linux 需要 `webkit2gtk`、`libayatana-appindicator` 等 Tauri 依赖
+
+## 开发
+
+```bash
+pnpm install --frozen-lockfile
+pnpm dev            # 仅前端（浏览器中会显示“桌面宿主不可用”）
+pnpm tauri:dev      # 构建 sidecar 后启动完整桌面应用
+```
+
+`pnpm tauri:dev` 会先执行 `pnpm sidecar:prepare`：编译 `console-daemon` 并复制为
+`src-tauri/binaries/project-console-daemon-<target-triple>`，这是 Tauri `externalBin` 要求的命名。
+
+单独运行守护进程（调试用）：
+
+```bash
+cargo run -p console-daemon --bin project-console-daemon
+$env:PROJECT_CONSOLE_LOG = "debug"   # 结构化日志级别（GUI 侧同名变量生效）
+```
+
+### 免安装（portable）调试运行
+
+> 本节产物**只用于排查**：debug 二进制没开优化，拖窗口时肉眼可见地发飘。日常使用的绿色目录必须
+> 从 release 构建出，做法与实测数据见 [docs/构建与使用.md](docs/构建与使用.md#免安装绿色目录)。
+
+debug 构建保留控制台窗口，`tracing` 日志直接打印到终端，适合免安装排查。
+
+```powershell
+pnpm build                     # 生成 dist/，供下一步编译进可执行文件
+pnpm sidecar:prepare           # 生成 src-tauri/binaries/project-console-daemon-<triple>.exe
+cargo build -p project-console --features tauri/custom-protocol
+```
+
+`--features tauri/custom-protocol` 不能省略。Tauri 仅凭这个 feature 决定加载 `devUrl` 还是内嵌的
+`frontendDist`，与 debug/release 无关；缺少它时可执行文件**不含任何前端产物**，启动后会去连
+`devUrl`，于是要么白屏，要么显示恰好占用该端口的其他项目页面。`pnpm tauri:dev` 与
+`pnpm tauri:build` 由 CLI 自行处理，只有手工 `cargo build` 需要显式带上。
+
+直接运行 `target\debug\project-console.exe` 即可：GUI 找不到同目录的 sidecar 时会回退到
+`src-tauri/binaries/`（该路径在编译期写入，仅本机开发有效）。
+
+要得到可拷走的绿色目录，把两个文件放到同一个文件夹并去掉 target triple 后缀：
+
+```powershell
+$out = "$PWD\portable"
+New-Item -ItemType Directory -Force $out | Out-Null
+Copy-Item target\debug\project-console.exe $out\
+Copy-Item src-tauri\binaries\project-console-daemon-x86_64-pc-windows-msvc.exe `
+  "$out\project-console-daemon.exe"
+
+$env:PROJECT_CONSOLE_DATA_DIR = "$out\data"   # 可选：数据与安装版隔离
+$env:PROJECT_CONSOLE_LOG = "debug"            # 可选：GUI 侧日志级别
+& "$out\project-console.exe"
+```
+
+GUI 会自动分离启动同目录的 `project-console-daemon.exe`，随后在数据目录写入
+`project-console.db`、`logs/` 与 `runtime/runtime.json`。关闭窗口后守护进程继续运行；
+需要彻底停止请在设置页点「关闭守护进程」。
+
+守护进程自身的日志写在数据目录的 `logs/daemon.log`（2 MB 一轮转，共留三代），
+sidecar 由 GUI 拉起时 stdio 虽被丢弃，这个文件仍然有。想边跑边看就手动前台启动它：
+
+```powershell
+$env:PROJECT_CONSOLE_DATA_DIR = "$PWD\portable\data"
+$env:PROJECT_CONSOLE_LOG = "debug"
+.\portable\project-console-daemon.exe        # 再启动 GUI，它会连接到这个实例
+```
+
+守护进程突然消失时，`daemon.log` 里会有 panic 的位置与调用栈，或每条退出路径各自的收尾行；
+被外部杀掉这种自身代码跑不到的情况，则由 `runtime/session.json` 的未收尾标记在下次启动时以 WARN 报出。
+怎么对号入座见[构建与使用](docs/构建与使用.md#守护进程自己没了去哪儿看)。
+
+修改 `crates/console-proto` 中的协议模型后，必须重新生成 TypeScript 类型：
+
+```bash
+pnpm protocol:generate     # 写入 src/api/generated
+pnpm protocol:check        # 校验是否有漂移（cargo test 亦会校验）
+```
+
+## 测试
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace        # 单元 + IPC/进程/日志/事件/端到端集成测试
+pnpm typecheck                # vue-tsc --noEmit
+pnpm test                     # Vitest + happy-dom 视图与 store 测试
+pnpm build                    # 生产前端构建
+```
+
+要点：
+
+- `cargo test --workspace` 会构建 `project-console-daemon`、`process-fixture` 与 `panic-fixture`
+  三个二进制，集成测试依赖它们；单独运行 `cargo test -p console-client` 只会编译 console-daemon 的
+  库，用的仍是上次构建的守护进程 exe，所以请先 `cargo build -p console-daemon`。忘了也不会静默测到
+  旧二进制：测试会先比对 exe 与 `crates/console-daemon/src` 的时间戳，过期时直接报“binary is older than”。
+- 端到端冒烟位于 `crates/console-client/tests/end_to_end.rs`，覆盖：数据持久化、GUI 退出后服务存活、
+  GUI 重开后状态恢复、整棵进程树停止、日志按序号恢复、命令删除回收日志目录。
+- 前端测试通过 vitest alias 把 `@tauri-apps/api/*` 换成可编程假宿主（`src/test/harness.ts`），
+  无需 WebView 即可断言视图行为。
+
+## 打包
+
+```bash
+pnpm tauri:build              # sidecar release 构建 + tauri build
+pnpm tauri build --no-bundle  # 只要 release 可执行文件，跳过安装包
+pnpm tauri build --debug      # 快速验证打包链路，产物不要日常使用
+```
+
+产物包含主程序与同名 sidecar；`bundle.externalBin` 负责把 target-triple 二进制复制到安装目录。
+安装包路径、耗时参考、免安装绿色目录的做法见 [docs/构建与使用.md](docs/构建与使用.md#打包)。
+
+## 故障排查
+
+| 现象 | 处理 |
+| --- | --- |
+| 界面显示“不可用”并提示协议不兼容 | GUI 与 daemon 版本不一致。重新执行 `pnpm sidecar:prepare` 后重启应用。 |
+| 界面一直“重连中” | 查看是否存在残留 `runtime.json`（数据目录 `runtime/`）。守护进程未运行时 GUI 会自动拉起 sidecar；若 sidecar 缺失，日志会提示 `daemon sidecar binary was not found`。 |
+| 浏览器中打开前端后所有操作报错 | 预期行为：`pnpm dev` 没有桌面宿主，IPC 不可用。请使用 `pnpm tauri:dev`。 |
+| 窗口里显示的是别的项目的页面或一片空白 | 该可执行文件是不带 `--features tauri/custom-protocol` 编译的，没有内嵌前端，只会去连 `devUrl`。按「免安装调试运行」重新编译即可。控制台自身的开发端口是 17420，刻意避开 Tauri 默认的 1420，以免与被托管项目的 dev server 抢占。 |
+| 需要彻底停止后台服务 | 设置页“关闭守护进程”，会有序停止所有受管进程树。 |
+| 日志出现“缺口”提示 | 推送落后或保留策略已清理该区间；查看器会自动按序号补读仍在磁盘上的部分。 |
+| 想从零开始 | 关闭守护进程后删除数据目录（`%LOCALAPPDATA%\ProjectConsole` 或 `$XDG_DATA_HOME/project-console`）。 |
+
+## 已知限制
+
+- 设置项“登录时启动守护进程”注册的是控制台本身（`HKCU\...\CurrentVersion\Run`），由它在启动后拉起守护进程，
+  这样登录时不会弹出守护进程的控制台窗口。目前只在 Windows 上实现，其它平台勾选后会明确报“暂不支持”。
+- 保存日志保留策略会立即清理已有日志并对新运行实例生效；已在运行的实例沿用它启动时的单文件上限，直到该运行结束。
+- 桌面窗口级冒烟（真实 WebView 交互）需要手动执行，仓库内的自动化测试覆盖到宿主命令与视图逻辑为止。

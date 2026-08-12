@@ -1,0 +1,21 @@
+[package]
+name = "console-proto"
+description = "Shared wire protocol for Project Console"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "export-types"
+path = "src/bin/export_types.rs"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+thiserror = "=2.0.19"
+ts-rs = { version = "=12.0.1", features = ["serde-json-impl"] }
+
+[lints]
+workspace = true

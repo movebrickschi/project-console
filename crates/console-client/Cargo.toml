@@ -1,0 +1,24 @@
+[package]
+name = "console-client"
+description = "Native daemon client used by the Project Console GUI process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+console-proto = { path = "../console-proto" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+thiserror = "=2.0.19"
+tokio = { version = "=1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "=0.1.44"
+
+[dev-dependencies]
+console-daemon = { path = "../console-daemon" }
+tokio = { version = "=1.53.1", features = ["rt-multi-thread"] }
+uuid = { version = "=1.24.0", features = ["v4"] }
+
+[lints]
+workspace = true

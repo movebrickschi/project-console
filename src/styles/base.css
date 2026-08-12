@@ -1,0 +1,532 @@
+@import "./tokens.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-default);
+  background: var(--surface-app);
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  color: var(--text-strong);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+h1 {
+  font-size: 20px;
+}
+
+h2 {
+  font-size: 16px;
+}
+
+h3 {
+  font-size: 14px;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--state-info);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+code,
+kbd,
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* Buttons */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  color: var(--text-default);
+  background: var(--surface-raised);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background var(--transition),
+    border-color var(--transition),
+    color var(--transition),
+    transform var(--transition);
+}
+
+.button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+/* The press is the only confirmation a control gives before its work starts,
+   and some of that work takes a round trip to the daemon to show. */
+.button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.button--primary {
+  border-color: transparent;
+  color: var(--accent-text);
+  background: var(--accent);
+}
+
+.button--primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.button--danger {
+  border-color: transparent;
+  color: #ffffff;
+  background: var(--state-error);
+}
+
+.button--danger:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.button--ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.button--ghost:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.button--small {
+  min-height: 26px;
+  padding: 0 var(--space-2);
+  font-size: 12px;
+}
+
+.button--icon {
+  width: 30px;
+  min-height: 30px;
+  padding: 0;
+}
+
+/* A control that fired a request the daemon has not answered yet. Disabling
+   alone reads as "not available", which is the opposite of what is happening. */
+.button-spinner {
+  width: 11px;
+  height: 11px;
+  border: 2px solid currentcolor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  opacity: 0.75;
+  animation: button-spin 700ms linear infinite;
+}
+
+@keyframes button-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Form controls */
+.field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.field > label,
+.field-label {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.input,
+.select,
+.textarea {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px var(--space-3);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  transition: border-color var(--transition);
+}
+
+.textarea {
+  min-height: 72px;
+  resize: vertical;
+}
+
+.input:hover,
+.select:hover,
+.textarea:hover {
+  border-color: var(--line-strong);
+}
+
+.input[aria-invalid="true"],
+.select[aria-invalid="true"],
+.textarea[aria-invalid="true"] {
+  border-color: var(--state-error);
+}
+
+.field-error {
+  color: var(--state-error);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.field-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* Surfaces */
+.card {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-sm);
+}
+
+.panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+/* Badges carry lifecycle state only, and always with a dot. Static attributes
+   use `.tag` further down, so the two never compete for the same glance. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--state-idle-soft);
+  color: var(--state-idle);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  /* A run changing state recolours this badge in place. Crossing between the
+     two colours makes the change readable as one thing becoming another. */
+  transition:
+    background var(--duration-2) var(--ease-out),
+    color var(--duration-2) var(--ease-out),
+    box-shadow var(--duration-2) var(--ease-out);
+}
+
+/* Green is reserved for "a process is alive right now". Every terminal state
+   below gets its own colour so a finished run never reads as a live one. */
+.badge--running {
+  background: var(--state-running-soft);
+  color: var(--state-running);
+}
+
+.badge--done {
+  background: var(--state-done-soft);
+  color: var(--state-done);
+}
+
+.badge--stopped {
+  background: var(--state-idle-soft);
+  color: var(--state-idle);
+}
+
+/* Never ran: hollow, so absence of a run reads differently from a stopped one
+   even though both are grey. */
+.badge--idle {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--text-muted);
+}
+
+.badge--warn {
+  background: var(--state-warn-soft);
+  color: var(--state-warn);
+}
+
+.badge--error {
+  background: var(--state-error-soft);
+  color: var(--state-error);
+}
+
+/* The outcome is what you look at when a run ends, so it is also the way into
+   its log — the row's 「查看日志」 button belongs to a live run and is gone by
+   the time a failure needs explaining. */
+.badge--link {
+  border: none;
+  cursor: pointer;
+}
+
+.badge--link:hover {
+  box-shadow: inset 0 0 0 1px currentcolor;
+}
+
+.badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+/* Colour alone should not carry the live/terminal split: a beating dot marks
+   the states that still own a process. */
+.badge-dot--live {
+  animation: badge-pulse 1.6s ease-in-out infinite;
+}
+
+.badge-dot--hollow {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px currentcolor;
+}
+
+@keyframes badge-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.45;
+    transform: scale(0.72);
+  }
+}
+
+/* Attributes are configuration, not lifecycle, so they stay outlined and quiet.
+   That leaves the filled, dotted badge above as the only thing on a row that
+   reads as "what this command is doing right now". */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px var(--space-2);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-pill);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* For the few attributes that carry a caveat rather than a fact. */
+.tag--warn {
+  border-color: currentcolor;
+  color: var(--state-warn);
+}
+
+/* The same pill as a toggle, for narrowing a list down to a subset of itself.
+   It stays a tag rather than becoming a `.button` because what it turns on is
+   an attribute of the rows, and it should read as one of them rather than as
+   an action sitting next to them. Pair it with `aria-pressed`. */
+.tag--button {
+  background: none;
+  cursor: pointer;
+  transition:
+    background var(--transition),
+    border-color var(--transition),
+    color var(--transition),
+    transform var(--transition);
+}
+
+.tag--button:active {
+  transform: scale(0.94);
+}
+
+.tag--active {
+  border-color: transparent;
+  color: var(--accent-text);
+  background: var(--accent);
+}
+
+/* Utilities */
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.row--wrap {
+  flex-wrap: wrap;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.stack {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px
+  ;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.scroll-y {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* For panels that replace content already on screen — an empty state taking
+   over from a list, an error taking over from both. They only ever appear, so
+   an entrance is all they need; what removes them is the thing that replaces
+   them. */
+.enters {
+  animation: enters var(--duration-2) var(--ease-out);
+}
+
+@keyframes enters {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+  background-clip: content-box;
+}
+
+/* Shared Vue transition, for the handful of elements that come and go inside a
+   layout that stays put. */
+.fade-enter-active {
+  transition: opacity var(--duration-2) var(--ease-out);
+}
+
+.fade-leave-active {
+  transition: opacity var(--duration-1) var(--ease-in);
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+/* Every modal in the app is an `.overlay` holding a `.dialog`, and they move the
+   same way on purpose: one that appeared differently would read as a different
+   kind of thing. The backdrop fades while the panel rises into it, so the
+   surface about to be read is the one that moves. Leaving reverses it at the
+   exit speed, and sinks rather than rises, so a dismissal is never mistaken for
+   something opening. */
+.dialog-enter-active {
+  transition: opacity var(--duration-2) var(--ease-out);
+}
+
+.dialog-leave-active {
+  transition: opacity var(--duration-1) var(--ease-in);
+  /* On its way out it is no longer a thing you can click, and the backdrop
+     would otherwise swallow the click that follows the one that closed it. */
+  pointer-events: none;
+}
+
+.dialog-enter-from,
+.dialog-leave-to {
+  opacity: 0;
+}
+
+.dialog-enter-active .dialog {
+  transition: transform var(--duration-3) var(--ease-spring);
+}
+
+.dialog-leave-active .dialog {
+  transition: transform var(--duration-1) var(--ease-in);
+}
+
+.dialog-enter-from .dialog {
+  transform: translateY(10px) scale(0.98);
+}
+
+.dialog-leave-to .dialog {
+  transform: translateY(6px) scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

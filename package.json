@@ -1,0 +1,39 @@
+{
+  "name": "project-console",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.30.3",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 17420",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest --run",
+    "build": "pnpm typecheck && vite build",
+    "protocol:generate": "cargo run -p console-proto --bin export-types -- src/api/generated",
+    "protocol:check": "cargo run -p console-proto --bin export-types -- --check src/api/generated",
+    "preview": "vite preview",
+    "sidecar:prepare": "node scripts/prepare-sidecar.mjs",
+    "sidecar:prepare:release": "node scripts/prepare-sidecar.mjs --release",
+    "tauri": "tauri",
+    "tauri:dev": "pnpm sidecar:prepare && tauri dev",
+    "tauri:build": "pnpm sidecar:prepare:release && tauri build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.11.1",
+    "@tauri-apps/plugin-dialog": "2.7.2",
+    "@tauri-apps/plugin-opener": "2.5.4",
+    "pinia": "4.0.2",
+    "vue": "3.5.40",
+    "vue-router": "5.2.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.11.4",
+    "@vitejs/plugin-vue": "6.0.8",
+    "@vue/test-utils": "2.4.11",
+    "happy-dom": "20.11.1",
+    "typescript": "6.0.3",
+    "vite": "8.1.5",
+    "vitest": "4.1.10",
+    "vue-tsc": "3.3.8"
+  }
+}

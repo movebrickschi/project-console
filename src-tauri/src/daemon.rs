@@ -1,0 +1,191 @@
+//! Tauri-managed daemon client: sidecar discovery, lifecycle and event bridging.
+
+use std::{
+    env,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use console_client::{ClientConfig, ClientError, ConnectionStatus, DaemonClient};
+use console_proto::{AppPaths, RpcError, RpcMethod};
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, Emitter as _, Manager as _, Runtime, State};
+use tracing::{debug, warn};
+
+/// WebView event carrying one daemon notification.
+pub const DAEMON_EVENT: &str = "daemon-event";
+/// WebView event carrying one connection status transition.
+pub const DAEMON_STATUS_EVENT: &str = "daemon-status";
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+const SIDECAR_NAME: &str = "project-console-daemon";
+const TARGET_TRIPLE: &str = env!("PROJECT_CONSOLE_TARGET_TRIPLE");
+
+/// Managed state holding the single shared daemon connection.
+pub struct DaemonClientManager {
+    client: DaemonClient,
+}
+
+impl DaemonClientManager {
+    fn new(client: DaemonClient) -> Self {
+        Self { client }
+    }
+
+    fn client(&self) -> &DaemonClient {
+        &self.client
+    }
+}
+
+/// Error shape returned to the WebView; mirrors the JSON-RPC error contract.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandError {
+    code: i32,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
+}
+
+impl From<ClientError> for CommandError {
+    fn from(error: ClientError) -> Self {
+        Self::from(error.to_rpc_error())
+    }
+}
+
+impl From<RpcError> for CommandError {
+    fn from(error: RpcError) -> Self {
+        Self {
+            code: error.code,
+            message: error.message,
+            data: error.data,
+        }
+    }
+}
+
+/// Starts the managed client and bridges its streams into the WebView.
+pub fn initialize<R: Runtime>(app: &AppHandle<R>) -> Result<(), ClientError> {
+    let paths = AppPaths::discover()?;
+    // The GUI never writes into the data directory; only discovery needs it.
+    let mut config =
+        ClientConfig::new(paths, env!("CARGO_PKG_VERSION")).with_request_timeout(REQUEST_TIMEOUT);
+    match resolve_sidecar() {
+        Some(program) => {
+            debug!(program = %program.display(), "resolved daemon sidecar");
+            config = config.with_daemon_program(program);
+        }
+        None => warn!("daemon sidecar binary was not found; automatic launch is disabled"),
+    }
+
+    // `setup` runs on the main thread, so the client is created inside the Tauri
+    // async runtime; its supervisor needs an ambient Tokio context.
+    let client = tauri::async_runtime::block_on(async { DaemonClient::spawn(config) });
+    forward_events(app.clone(), &client);
+    forward_status(app.clone(), &client);
+    app.manage(DaemonClientManager::new(client));
+    Ok(())
+}
+
+fn forward_events<R: Runtime>(app: AppHandle<R>, client: &DaemonClient) {
+    let mut events = client.subscribe_events();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(notification) => {
+                    if let Err(error) = app.emit(DAEMON_EVENT, &notification) {
+                        debug!(%error, "failed to forward a daemon notification");
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
+                    // The frontend reloads snapshots when it sees a gap report.
+                    warn!(count, "the WebView bridge fell behind the daemon stream");
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+fn forward_status<R: Runtime>(app: AppHandle<R>, client: &DaemonClient) {
+    let mut statuses = client.subscribe_status();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match statuses.recv().await {
+                Ok(status) => {
+                    if let Err(error) = app.emit(DAEMON_STATUS_EVENT, &status) {
+                        debug!(%error, "failed to forward a connection status");
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+/// Locates the sidecar next to the executable, then in the dev sidecar folder.
+fn resolve_sidecar() -> Option<PathBuf> {
+    let suffix = env::consts::EXE_SUFFIX;
+    let mut candidates = Vec::new();
+
+    if let Ok(executable) = env::current_exe() {
+        if let Some(directory) = executable.parent() {
+            candidates.push(directory.join(format!("{SIDECAR_NAME}{suffix}")));
+            candidates.push(directory.join(format!("{SIDECAR_NAME}-{TARGET_TRIPLE}{suffix}")));
+        }
+    }
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    candidates.push(
+        manifest
+            .join("binaries")
+            .join(format!("{SIDECAR_NAME}-{TARGET_TRIPLE}{suffix}")),
+    );
+
+    candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+/// Returns the current connection status without touching the daemon.
+#[tauri::command]
+pub fn daemon_status(manager: State<'_, DaemonClientManager>) -> ConnectionStatus {
+    manager.client().status()
+}
+
+/// Retries discovery and connection immediately.
+#[tauri::command]
+pub fn daemon_reconnect(manager: State<'_, DaemonClientManager>) {
+    manager.client().request_reconnect();
+}
+
+/// Performs one validated RPC on behalf of the WebView.
+#[tauri::command]
+pub async fn daemon_call(
+    manager: State<'_, DaemonClientManager>,
+    method: String,
+    params: Value,
+) -> Result<Value, CommandError> {
+    // Every method string from the WebView is revalidated against the contract,
+    // and the handshake stays unreachable so the session token never leaks.
+    let method = method.parse::<RpcMethod>().map_err(|_| CommandError {
+        code: console_proto::ErrorCode::MethodNotFound.value(),
+        message: format!("unknown RPC method: {method}"),
+        data: None,
+    })?;
+    if method == RpcMethod::SystemHello {
+        return Err(CommandError {
+            code: console_proto::ErrorCode::InvalidRequest.value(),
+            message: "the daemon handshake is owned by the desktop host".to_owned(),
+            data: None,
+        });
+    }
+    let params = if params.is_null() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        params
+    };
+    manager
+        .client()
+        .call(method, params)
+        .await
+        .map_err(CommandError::from)
+}

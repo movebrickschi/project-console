@@ -1,0 +1,17 @@
+{
+  "identifier": "main-capability",
+  "description": "Minimum permissions for the Project Console main window: window and webview basics, the event bridge used to receive daemon notifications, the directory picker used when registering a project, and handing a managed service's own http(s) address to the system browser. Menu, tray, image, resource and filesystem APIs are intentionally not granted.",
+  "windows": ["main"],
+  "permissions": [
+    "core:app:default",
+    "core:path:default",
+    "core:event:default",
+    "core:window:default",
+    "core:webview:default",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+    }
+  ]
+}

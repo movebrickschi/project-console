@@ -1,0 +1,506 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from "vue";
+
+import { api } from "../api/client";
+import { toDaemonError, type DaemonError } from "../api/errors";
+import type { DaemonInfo, Settings, ThemePreference } from "../api/generated";
+import ConfirmDialog from "../components/ConfirmDialog.vue";
+import ErrorNotice from "../components/ErrorNotice.vue";
+import LoadingState from "../components/LoadingState.vue";
+import { useCommandsStore } from "../stores/commands";
+import { useConnectionStore } from "../stores/connection";
+import { useProjectsStore } from "../stores/projects";
+import { useRunsStore } from "../stores/runs";
+import { useSettingsStore } from "../stores/settings";
+import { useUiStore } from "../stores/ui";
+import { buildDiagnostics, formatDiagnostics } from "../utils/diagnostics";
+import { formatBytes, formatDuration, formatTimestamp } from "../utils/format";
+
+const MIB = 1_024 * 1_024;
+const MIN_STOP_TIMEOUT_MS = 100;
+const MAX_STOP_TIMEOUT_MS = 600_000;
+const MAX_FILES_PER_COMMAND = 4_096;
+
+const settings = useSettingsStore();
+const connection = useConnectionStore();
+const projects = useProjectsStore();
+const commands = useCommandsStore();
+const runs = useRunsStore();
+const ui = useUiStore();
+
+const theme = ref<ThemePreference>("system");
+const defaultStopTimeoutMs = ref(10_000);
+const launchDaemonAtLogin = ref(false);
+const maxFileMib = ref(8);
+const maxTotalMib = ref(512);
+const maxFilesPerCommand = ref(64);
+
+const info = ref<DaemonInfo | null>(null);
+const infoError = ref<DaemonError | null>(null);
+const saveError = ref<DaemonError | null>(null);
+const diagnostics = ref<string | null>(null);
+const copyState = ref<"idle" | "copied" | "failed">("idle");
+const shutdownOpen = ref(false);
+const shuttingDown = ref(false);
+
+const THEMES: { value: ThemePreference; label: string }[] = [
+  { value: "system", label: "跟随系统" },
+  { value: "light", label: "浅色" },
+  { value: "dark", label: "深色" },
+];
+
+function apply(next: Settings): void {
+  theme.value = next.theme;
+  defaultStopTimeoutMs.value = next.defaultStopTimeoutMs;
+  launchDaemonAtLogin.value = next.launchDaemonAtLogin;
+  maxFileMib.value = Math.max(1, Math.round(next.logRetention.maxFileBytes / MIB));
+  maxTotalMib.value = Math.max(1, Math.round(next.logRetention.maxTotalBytes / MIB));
+  maxFilesPerCommand.value = next.logRetention.maxFilesPerCommand;
+}
+
+const errors = computed(() => {
+  const found: Record<string, string> = {};
+  if (
+    !Number.isInteger(defaultStopTimeoutMs.value) ||
+    defaultStopTimeoutMs.value < MIN_STOP_TIMEOUT_MS ||
+    defaultStopTimeoutMs.value > MAX_STOP_TIMEOUT_MS
+  ) {
+    found["defaultStopTimeoutMs"] =
+      `需在 ${MIN_STOP_TIMEOUT_MS} 到 ${MAX_STOP_TIMEOUT_MS} 毫秒之间`;
+  }
+  if (!Number.isInteger(maxFileMib.value) || maxFileMib.value < 1 || maxFileMib.value > 512) {
+    found["maxFileBytes"] = "单文件上限需在 1 到 512 MiB 之间";
+  }
+  if (
+    !Number.isInteger(maxTotalMib.value) ||
+    maxTotalMib.value < maxFileMib.value ||
+    maxTotalMib.value > 65_536
+  ) {
+    found["maxTotalBytes"] = "总量上限需不小于单文件上限，且不超过 65536 MiB";
+  }
+  if (
+    !Number.isInteger(maxFilesPerCommand.value) ||
+    maxFilesPerCommand.value < 1 ||
+    maxFilesPerCommand.value > MAX_FILES_PER_COMMAND
+  ) {
+    found["maxFilesPerCommand"] = `需在 1 到 ${MAX_FILES_PER_COMMAND} 之间`;
+  }
+  return found;
+});
+
+const isValid = computed(() => Object.keys(errors.value).length === 0);
+
+function errorFor(field: string): string | null {
+  const local = errors.value[field];
+  if (local !== undefined) {
+    return local;
+  }
+  const remote = saveError.value;
+  if (remote?.field === field || remote?.field === `logRetention.${field}`) {
+    return remote.message;
+  }
+  return null;
+}
+
+const uptime = computed(() =>
+  info.value === null ? "-" : formatDuration(info.value.uptimeMs),
+);
+
+async function loadInfo(): Promise<void> {
+  if (!connection.isConnected) {
+    return;
+  }
+  try {
+    const result = await api.systemInfo();
+    info.value = result.info;
+    infoError.value = null;
+  } catch (caught) {
+    infoError.value = toDaemonError(caught);
+  }
+}
+
+async function save(): Promise<void> {
+  if (!isValid.value) {
+    return;
+  }
+  saveError.value = null;
+  try {
+    await settings.save({
+      theme: theme.value,
+      defaultStopTimeoutMs: defaultStopTimeoutMs.value,
+      launchDaemonAtLogin: launchDaemonAtLogin.value,
+      logRetention: {
+        maxFileBytes: maxFileMib.value * MIB,
+        maxTotalBytes: maxTotalMib.value * MIB,
+        maxFilesPerCommand: maxFilesPerCommand.value,
+      },
+    });
+    await loadInfo();
+  } catch (caught) {
+    saveError.value = toDaemonError(caught);
+  }
+}
+
+/** Collects a redacted support report; environment values are never included. */
+async function generateDiagnostics(): Promise<void> {
+  copyState.value = "idle";
+  await projects.ensureLoaded();
+  for (const project of projects.items) {
+    await commands.ensureLoaded(project.id);
+    await runs.loadForProject(project.id);
+  }
+  await loadInfo();
+
+  const report = buildDiagnostics({
+    appVersion: __APP_VERSION__,
+    platform: navigator.userAgent,
+    status: connection.status,
+    info: info.value,
+    health: connection.health,
+    settings: settings.settings,
+    projects: projects.items,
+    commands: projects.items.flatMap((project) => commands.list(project.id)),
+    runs: Object.values(runs.byCommand).flat(),
+  });
+  diagnostics.value = formatDiagnostics(report);
+}
+
+async function copyDiagnostics(): Promise<void> {
+  const payload = diagnostics.value;
+  if (payload === null) {
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(payload);
+    copyState.value = "copied";
+    ui.notify("success", "诊断信息已复制到剪贴板");
+  } catch {
+    copyState.value = "failed";
+    ui.notify("info", "无法访问剪贴板，请手动选择文本复制");
+  }
+}
+
+async function confirmShutdown(): Promise<void> {
+  shuttingDown.value = true;
+  try {
+    await api.shutdownDaemon(false);
+    ui.notify("info", "已请求关闭守护进程，所有受管进程会被有序停止");
+    shutdownOpen.value = false;
+  } catch (caught) {
+    ui.reportError(toDaemonError(caught), "关闭守护进程失败");
+  } finally {
+    shuttingDown.value = false;
+  }
+}
+
+watch(
+  () => settings.settings,
+  (next) => {
+    if (next !== null) {
+      apply(next);
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => connection.sessionEpoch,
+  () => void loadInfo(),
+);
+
+onMounted(async () => {
+  await settings.ensureLoaded();
+  await loadInfo();
+});
+</script>
+
+<template>
+  <section class="view">
+    <header class="view-header">
+      <div>
+        <h1>设置</h1>
+        <p class="muted">所有可修改设置都由守护进程持久化</p>
+      </div>
+      <button
+        type="button"
+        class="button"
+        :disabled="settings.loading"
+        @click="settings.refresh()"
+      >
+        重新读取
+      </button>
+    </header>
+
+    <ErrorNotice v-if="settings.error" :error="settings.error" @retry="settings.refresh()" />
+    <LoadingState v-else-if="settings.loading && !settings.loaded" />
+
+    <form v-else class="card panel" @submit.prevent="save">
+      <div class="panel-title"><h2>偏好</h2></div>
+      <div class="body">
+        <div class="field">
+          <label for="setting-theme">主题</label>
+          <select id="setting-theme" v-model="theme" class="select">
+            <option v-for="option in THEMES" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+          <p class="field-hint">当前生效：{{ ui.resolvedTheme === "dark" ? "深色" : "浅色" }}</p>
+        </div>
+
+        <div class="field">
+          <label for="setting-stop-timeout">默认优雅停止超时（毫秒）</label>
+          <input
+            id="setting-stop-timeout"
+            v-model.number="defaultStopTimeoutMs"
+            class="input"
+            type="number"
+            :min="MIN_STOP_TIMEOUT_MS"
+            :max="MAX_STOP_TIMEOUT_MS"
+            step="100"
+            :aria-invalid="errorFor('defaultStopTimeoutMs') !== null"
+          />
+          <p v-if="errorFor('defaultStopTimeoutMs')" id="setting-stop-timeout-error" class="field-error">
+            {{ errorFor("defaultStopTimeoutMs") }}
+          </p>
+          <p v-else class="field-hint">新建命令时的默认值。</p>
+        </div>
+
+        <div class="field">
+          <span class="field-label">开机/登录启动</span>
+          <label class="checkbox">
+            <input v-model="launchDaemonAtLogin" type="checkbox" />
+            登录时启动守护进程
+          </label>
+          <p class="field-hint">
+            注册的是控制台本身，它启动后会自己拉起守护进程，因此登录时不会多出一个控制台窗口。
+          </p>
+        </div>
+      </div>
+
+      <div class="panel-title"><h2>日志保留</h2></div>
+      <div class="body">
+        <div class="field">
+          <label for="setting-max-file">单个日志文件上限（MiB）</label>
+          <input
+            id="setting-max-file"
+            v-model.number="maxFileMib"
+            class="input"
+            type="number"
+            min="1"
+            max="512"
+            :aria-invalid="errorFor('maxFileBytes') !== null"
+          />
+          <p v-if="errorFor('maxFileBytes')" id="setting-max-file-error" class="field-error">
+            {{ errorFor("maxFileBytes") }}
+          </p>
+          <p v-else class="field-hint">
+            {{ formatBytes(maxFileMib * MIB) }} 后滚动到新文件；正在运行的实例沿用它启动时的上限。
+          </p>
+        </div>
+
+        <div class="field">
+          <label for="setting-max-total">日志总量上限（MiB）</label>
+          <input
+            id="setting-max-total"
+            v-model.number="maxTotalMib"
+            class="input"
+            type="number"
+            min="1"
+            max="65536"
+            :aria-invalid="errorFor('maxTotalBytes') !== null"
+          />
+          <p v-if="errorFor('maxTotalBytes')" id="setting-max-total-error" class="field-error">
+            {{ errorFor("maxTotalBytes") }}
+          </p>
+          <p v-else class="field-hint">超出后从最旧的段开始清理，保存时立即执行一次。</p>
+        </div>
+
+        <div class="field">
+          <label for="setting-max-files">每条命令保留文件数</label>
+          <input
+            id="setting-max-files"
+            v-model.number="maxFilesPerCommand"
+            class="input"
+            type="number"
+            min="1"
+            :max="MAX_FILES_PER_COMMAND"
+            :aria-invalid="errorFor('maxFilesPerCommand') !== null"
+          />
+          <p v-if="errorFor('maxFilesPerCommand')" id="setting-max-files-error" class="field-error">
+            {{ errorFor("maxFilesPerCommand") }}
+          </p>
+          <p v-else class="field-hint">保留策略在守护进程下次启动时应用到新的运行实例。</p>
+        </div>
+      </div>
+
+      <div class="actions">
+        <p v-if="saveError && saveError.field === undefined" class="field-error" role="alert">
+          {{ saveError.message }}
+        </p>
+        <span class="spacer"></span>
+        <button
+          type="submit"
+          class="button button--primary"
+          :disabled="settings.saving || !connection.isConnected"
+        >
+          {{ settings.saving ? "保存中…" : "保存设置" }}
+        </button>
+      </div>
+    </form>
+
+    <div class="card panel">
+      <div class="panel-title">
+        <h2>守护进程</h2>
+        <span :class="`badge badge--${connection.stateVariant}`">
+          <span class="badge-dot" aria-hidden="true"></span>
+          {{ connection.stateLabel }}
+        </span>
+      </div>
+
+      <ErrorNotice v-if="infoError" :error="infoError" @retry="loadInfo()" />
+      <p v-else-if="info === null" class="body muted">
+        守护进程不可用时无法读取诊断信息。
+      </p>
+      <dl v-else class="rows">
+        <dt>健康状态</dt>
+        <dd>{{ connection.health?.state ?? "未知" }}</dd>
+        <dt>守护进程版本</dt>
+        <dd>{{ info.daemonVersion }}</dd>
+        <dt>协议版本</dt>
+        <dd>v{{ info.protocolVersion }}</dd>
+        <dt>进程 ID</dt>
+        <dd>{{ info.pid }}</dd>
+        <dt>启动时间</dt>
+        <dd>{{ formatTimestamp(info.startedAt) }}</dd>
+        <dt>运行时长</dt>
+        <dd>{{ uptime }}</dd>
+        <dt>数据库</dt>
+        <dd class="mono path">{{ info.databasePath }}</dd>
+        <dt>日志目录</dt>
+        <dd class="mono path">{{ info.logDirectory }}</dd>
+      </dl>
+
+      <div class="actions">
+        <button
+          type="button"
+          class="button"
+          :disabled="!connection.isConnected"
+          @click="generateDiagnostics"
+        >
+          生成诊断信息
+        </button>
+        <button
+          v-if="diagnostics"
+          type="button"
+          class="button"
+          @click="copyDiagnostics"
+        >
+          {{ copyState === "copied" ? "已复制" : "复制" }}
+        </button>
+        <span class="spacer"></span>
+        <button
+          type="button"
+          class="button button--danger"
+          :disabled="!connection.isConnected"
+          @click="shutdownOpen = true"
+        >
+          关闭守护进程
+        </button>
+      </div>
+
+      <div v-if="diagnostics" class="diagnostics">
+        <p class="field-hint">
+          报告不包含会话凭据，也不包含任何环境变量的值，仅列出变量名。
+        </p>
+        <textarea
+          class="textarea mono report"
+          readonly
+          spellcheck="false"
+          aria-label="诊断信息"
+          :value="diagnostics"
+        ></textarea>
+      </div>
+    </div>
+
+    <ConfirmDialog
+      :open="shutdownOpen"
+      title="关闭守护进程"
+      message="关闭后所有受管进程会被有序停止，界面将失去连接。"
+      detail="下次打开应用时会自动重新启动守护进程。"
+      confirm-label="关闭"
+      danger
+      :busy="shuttingDown"
+      @cancel="shutdownOpen = false"
+      @confirm="confirmShutdown"
+    />
+  </section>
+</template>
+
+<style scoped>
+.view {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+}
+
+.view-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.panel {
+  overflow: hidden;
+}
+
+.body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.rows {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  font-size: 13px;
+}
+
+.rows dt {
+  color: var(--text-muted);
+}
+
+.rows dd {
+  margin: 0;
+}
+
+.path {
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--line-soft);
+}
+
+.diagnostics {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+.report {
+  min-height: 220px;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre;
+}
+</style>

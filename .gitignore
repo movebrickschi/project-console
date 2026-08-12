@@ -1,0 +1,29 @@
+# Frontend
+node_modules/
+dist/
+*.local
+
+# Rust
+/target/
+
+# Generated Tauri files
+/src-tauri/gen/
+/src-tauri/binaries/*
+!/src-tauri/binaries/.gitkeep
+
+# Generated protocol bindings are checked in and verified by `pnpm protocol:check`.
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Portable debug output assembled by hand (see README)
+/portable/
+
+# Runtime data
+*.db
+*.db-shm
+*.db-wal
+*.log
