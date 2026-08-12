@@ -9,6 +9,7 @@ import CommandsPanel from "../components/CommandsPanel.vue";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
 import LoadingState from "../components/LoadingState.vue";
+import MenuButton from "../components/MenuButton.vue";
 import ProjectFormDialog from "../components/ProjectFormDialog.vue";
 import { useCommandsStore } from "../stores/commands";
 import { useProjectsStore } from "../stores/projects";
@@ -156,26 +157,7 @@ watch(() => props.projectId, () => void load());
       <header class="head">
         <div class="head-main">
           <h1>{{ project.name }}</h1>
-          <div class="path-row">
-            <p class="muted mono path" :title="project.rootPath">{{ project.rootPath }}</p>
-            <button
-              type="button"
-              class="button button--small button--ghost"
-              @click="openLocation('fileManager')"
-            >
-              目录
-            </button>
-            <button
-              type="button"
-              class="button button--small button--ghost"
-              @click="openLocation('terminal')"
-            >
-              终端
-            </button>
-            <button type="button" class="button button--small button--ghost" @click="copyPath">
-              复制路径
-            </button>
-          </div>
+          <p class="muted mono path" :title="project.rootPath">{{ project.rootPath }}</p>
           <p v-if="project.description" class="description">{{ project.description }}</p>
           <div class="row row--wrap">
             <span v-if="project.archived" class="tag tag--warn">已归档</span>
@@ -183,25 +165,55 @@ watch(() => props.projectId, () => void load());
           </div>
         </div>
         <div class="row head-actions">
-          <button type="button" class="button" @click="formOpen = true">编辑</button>
           <button
-            v-if="!project.archived"
             type="button"
             class="button"
-            @click="pendingAction = 'archive'"
+            :title="`在资源管理器中打开 ${project.rootPath}`"
+            @click="openLocation('fileManager')"
           >
-            归档
-          </button>
-          <button v-else type="button" class="button" @click="pendingAction = 'restore'">
-            恢复
+            目录
           </button>
           <button
             type="button"
-            class="button button--danger"
-            @click="pendingAction = 'delete'"
+            class="button"
+            :title="`在终端中打开 ${project.rootPath}`"
+            @click="openLocation('terminal')"
           >
-            删除
+            终端
           </button>
+          <button type="button" class="button" @click="formOpen = true">编辑</button>
+          <MenuButton :label="`「${project.name}」的更多操作`">
+            <button type="button" role="menuitem" class="menu-item" @click="copyPath">
+              复制路径
+            </button>
+            <button
+              v-if="!project.archived"
+              type="button"
+              role="menuitem"
+              class="menu-item"
+              @click="pendingAction = 'archive'"
+            >
+              归档
+            </button>
+            <button
+              v-else
+              type="button"
+              role="menuitem"
+              class="menu-item"
+              @click="pendingAction = 'restore'"
+            >
+              恢复
+            </button>
+            <div class="menu-separator" role="separator"></div>
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item menu-item--danger"
+              @click="pendingAction = 'delete'"
+            >
+              删除
+            </button>
+          </MenuButton>
         </div>
       </header>
 
@@ -300,18 +312,6 @@ watch(() => props.projectId, () => void load());
   overflow-wrap: anywhere;
 }
 
-.path-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.path-row .path {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-}
 
 .description {
   font-size: 13px;

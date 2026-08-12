@@ -9,6 +9,7 @@ import ConfirmDialog from "../components/ConfirmDialog.vue";
 import EmptyState from "../components/EmptyState.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
 import LoadingState from "../components/LoadingState.vue";
+import MenuButton from "../components/MenuButton.vue";
 import ProjectFormDialog from "../components/ProjectFormDialog.vue";
 import { useProjectsStore } from "../stores/projects";
 import { useUiStore } from "../stores/ui";
@@ -23,6 +24,7 @@ const editing = ref<Project | null>(null);
 const pending = ref<{ action: PendingAction; project: Project } | null>(null);
 const busy = ref(false);
 const pinning = ref<string | null>(null);
+const menuOpenFor = ref<string | null>(null);
 
 const ARCHIVE_FILTERS: { value: ProjectArchiveFilter; label: string }[] = [
   { value: "active", label: "未归档" },
@@ -251,7 +253,12 @@ onMounted(() => {
     </EmptyState>
 
     <TransitionGroup v-else tag="ul" name="card" class="list">
-      <li v-for="project in projects.items" :key="project.id" class="card item">
+      <li
+        v-for="project in projects.items"
+        :key="project.id"
+        class="card item"
+        :class="{ 'item--raised': menuOpenFor === project.id }"
+      >
         <div class="item-head">
           <RouterLink
             class="item-name"
@@ -265,71 +272,76 @@ onMounted(() => {
             {{ project.git.branch ?? "git" }}
           </span>
           <span class="spacer"></span>
-          <div class="row">
+          <div class="row item-actions">
             <button
-              v-if="!project.archived"
               type="button"
               class="button button--small"
-              :aria-pressed="project.pinned"
-              :disabled="pinning === project.id"
-              @click="togglePin(project)"
+              :title="`在资源管理器中打开 ${project.rootPath}`"
+              @click="openLocation(project, 'fileManager')"
             >
-              {{ project.pinned ? "取消置顶" : "置顶" }}
-            </button>
-            <button type="button" class="button button--small" @click="openEdit(project)">
-              编辑
+              目录
             </button>
             <button
-              v-if="!project.archived"
               type="button"
               class="button button--small"
-              @click="requestAction('archive', project)"
+              :title="`在终端中打开 ${project.rootPath}`"
+              @click="openLocation(project, 'terminal')"
             >
-              归档
+              终端
             </button>
-            <button
-              v-else
-              type="button"
-              class="button button--small"
-              @click="requestAction('restore', project)"
+            <MenuButton
+              :label="`「${project.name}」的更多操作`"
+              @toggle="menuOpenFor = $event ? project.id : null"
             >
-              恢复
-            </button>
-            <button
-              type="button"
-              class="button button--small button--danger"
-              @click="requestAction('delete', project)"
-            >
-              删除
-            </button>
+              <button type="button" role="menuitem" class="menu-item" @click="copyPath(project)">
+                复制路径
+              </button>
+              <button
+                v-if="!project.archived"
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                :disabled="pinning === project.id"
+                @click="togglePin(project)"
+              >
+                {{ project.pinned ? "取消置顶" : "置顶" }}
+              </button>
+              <button type="button" role="menuitem" class="menu-item" @click="openEdit(project)">
+                编辑
+              </button>
+              <button
+                v-if="!project.archived"
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                @click="requestAction('archive', project)"
+              >
+                归档
+              </button>
+              <button
+                v-else
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                @click="requestAction('restore', project)"
+              >
+                恢复
+              </button>
+              <div class="menu-separator" role="separator"></div>
+              <button
+                type="button"
+                role="menuitem"
+                class="menu-item menu-item--danger"
+                @click="requestAction('delete', project)"
+              >
+                删除
+              </button>
+            </MenuButton>
           </div>
         </div>
-        <div class="path-row">
-          <p class="muted mono truncate" :title="project.rootPath">{{ project.rootPath }}</p>
-          <button
-            type="button"
-            class="button button--small button--ghost"
-            :title="`在资源管理器中打开 ${project.rootPath}`"
-            @click="openLocation(project, 'fileManager')"
-          >
-            目录
-          </button>
-          <button
-            type="button"
-            class="button button--small button--ghost"
-            :title="`在终端中打开 ${project.rootPath}`"
-            @click="openLocation(project, 'terminal')"
-          >
-            终端
-          </button>
-          <button
-            type="button"
-            class="button button--small button--ghost"
-            @click="copyPath(project)"
-          >
-            复制路径
-          </button>
-        </div>
+        <p class="muted mono truncate item-path" :title="project.rootPath">
+          {{ project.rootPath }}
+        </p>
         <p v-if="project.description" class="item-description">{{ project.description }}</p>
         <div v-if="project.tags.length > 0" class="row row--wrap">
           <span v-for="tag in project.tags" :key="tag" class="tag">{{ tag }}</span>
@@ -413,6 +425,7 @@ onMounted(() => {
 }
 
 .item {
+  position: relative;
   display: grid;
   gap: var(--space-1);
   padding: var(--space-3);
@@ -424,6 +437,12 @@ onMounted(() => {
 .item:hover {
   transform: translateY(-1px);
   box-shadow: var(--shadow-md);
+}
+
+/* Hovering a card lifts it into its own stacking context, so the card holding
+   an open menu has to outrank the one the pointer travels onto next. */
+.item--raised {
+  z-index: 2;
 }
 
 /* Sorting and filtering rearrange this list under the user rather than
@@ -459,10 +478,14 @@ onMounted(() => {
   gap: var(--space-2);
 }
 
+/* A long name gives way to the actions rather than shoving them off the card. */
 .item-name {
+  overflow: hidden;
   color: var(--text-strong);
   font-size: 14px;
   font-weight: 650;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* Pinned rows already lead the list; the badge only has to explain why they are
@@ -477,16 +500,12 @@ onMounted(() => {
   font-size: 13px;
 }
 
-.path-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+/* The actions keep their width; the name and tags before them give way. */
+.item-actions {
+  flex: none;
 }
 
-/* Lets the path shrink and ellipsize instead of pushing the buttons out. */
-.path-row p {
-  flex: 1;
-  min-width: 0;
+.item-path {
   margin: 0;
 }
 

@@ -92,6 +92,25 @@ async function mountView() {
   return wrapper;
 }
 
+type View = Awaited<ReturnType<typeof mountView>>;
+
+/** Opens a card's overflow menu, where every action but the two frequent ones lives. */
+async function openMenu(wrapper: View, index = 0): Promise<void> {
+  const card = wrapper.findAll("li.item").at(index);
+  await card?.get("[aria-haspopup='menu']").trigger("click");
+  await flushPromises();
+}
+
+function menuItems(wrapper: View): string[] {
+  return wrapper.findAll("[role='menuitem']").map((item) => item.text());
+}
+
+async function clickMenuItem(wrapper: View, label: string): Promise<void> {
+  const item = wrapper.findAll("[role='menuitem']").find((entry) => entry.text() === label);
+  await item?.trigger("click");
+  await flushPromises();
+}
+
 describe("ProjectsView", () => {
   it("lists projects with git and archive markers", async () => {
     setup([
@@ -214,11 +233,8 @@ describe("ProjectsView", () => {
     const wrapper = await mountView();
 
     // Cancelling a destructive confirmation must never reach the daemon.
-    const deleteButton = wrapper
-      .findAll("li button")
-      .find((button) => button.text() === "删除");
-    await deleteButton?.trigger("click");
-    await flushPromises();
+    await openMenu(wrapper);
+    await clickMenuItem(wrapper, "删除");
     expect(wrapper.text()).toContain("永久删除项目");
 
     const cancel = wrapper.findAll("[role='dialog'] button").at(0);
@@ -227,11 +243,8 @@ describe("ProjectsView", () => {
     expect(fixtures.deleted).toHaveLength(0);
     expect(wrapper.find("[role='dialog']").exists()).toBe(false);
 
-    const archiveButton = wrapper
-      .findAll("li button")
-      .find((button) => button.text() === "归档");
-    await archiveButton?.trigger("click");
-    await flushPromises();
+    await openMenu(wrapper);
+    await clickMenuItem(wrapper, "归档");
     expect(wrapper.text()).toContain("归档项目");
     expect(fixtures.archived).toHaveLength(0);
 
@@ -250,20 +263,18 @@ describe("ProjectsView", () => {
     ]);
     const wrapper = await mountView();
 
-    const secondCard = wrapper.findAll("li.item").at(1);
-    const pin = secondCard?.findAll("button").find((button) => button.text() === "置顶");
-    await pin?.trigger("click");
-    await flushPromises();
+    await openMenu(wrapper, 1);
+    await clickMenuItem(wrapper, "置顶");
 
     expect(fixtures.pinned).toEqual([{ projectId: "project-2", pinned: true }]);
 
     const cards = wrapper.findAll("li.item");
     expect(cards.at(0)?.text()).toContain("贝塔");
     expect(cards.at(0)?.text()).toContain("已置顶");
-    expect(cards.at(0)?.findAll("button").at(0)?.text()).toBe("取消置顶");
 
-    await cards.at(0)?.findAll("button").at(0)?.trigger("click");
-    await flushPromises();
+    await openMenu(wrapper, 0);
+    expect(menuItems(wrapper)).toContain("取消置顶");
+    await clickMenuItem(wrapper, "取消置顶");
 
     expect(fixtures.pinned.at(-1)).toEqual({ projectId: "project-2", pinned: false });
     expect(wrapper.findAll("li.item").at(0)?.text()).not.toContain("已置顶");
@@ -277,11 +288,10 @@ describe("ProjectsView", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     await flushPromises();
 
-    const card = wrapper.get("li.item");
-    expect(card.text()).toContain("已归档");
-    const labels = card.findAll("button").map((button) => button.text());
-    expect(labels).not.toContain("置顶");
-    expect(labels).toContain("恢复");
+    expect(wrapper.get("li.item").text()).toContain("已归档");
+    await openMenu(wrapper);
+    expect(menuItems(wrapper)).not.toContain("置顶");
+    expect(menuItems(wrapper)).toContain("恢复");
   });
 
   it("loads the next page instead of silently truncating the list", async () => {
@@ -323,10 +333,24 @@ describe("ProjectsView", () => {
     setup([sampleProject({ id: "project-1", name: "阿尔法", pinned: true })]);
     const wrapper = await mountView();
 
-    const archive = wrapper.findAll("li button").find((button) => button.text() === "归档");
-    await archive?.trigger("click");
-    await flushPromises();
+    await openMenu(wrapper);
+    await clickMenuItem(wrapper, "归档");
 
     expect(wrapper.get("[role='dialog']").text()).toContain("取消置顶");
+  });
+
+  it("keeps only the two everyday actions on the card itself", async () => {
+    setup([sampleProject()]);
+    const wrapper = await mountView();
+
+    const card = wrapper.get("li.item");
+    expect(card.findAll(".button").map((button) => button.text())).toEqual([
+      "目录",
+      "终端",
+      "⋯",
+    ]);
+    // The destructive action is reachable, just not one stray click away.
+    await openMenu(wrapper);
+    expect(menuItems(wrapper)).toEqual(["复制路径", "置顶", "编辑", "归档", "删除"]);
   });
 });
