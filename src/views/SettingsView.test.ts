@@ -100,6 +100,8 @@ describe("SettingsView", () => {
           defaultStopTimeoutMs: 15_000,
           launchDaemonAtLogin: true,
           maxRunsPerCommand: 200,
+          terminalBackgroundPath: null,
+          terminalBackgroundOpacity: 22,
           logRetention: {
             maxFileBytes: 4 * 1_024 * 1_024,
             maxTotalBytes: 64 * 1_024 * 1_024,

@@ -1,0 +1,74 @@
+/* CodeMirror 语法色走 classHighlighter 的 tok-*，随 data-theme 的状态色变化。 */
+
+.cm-editor .tok-keyword,
+.cm-editor .tok-typeName,
+.cm-editor .tok-className,
+.cm-editor .tok-namespace {
+  color: var(--state-info);
+}
+
+.cm-editor .tok-comment,
+.cm-editor .tok-meta {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.cm-editor .tok-string,
+.cm-editor .tok-string2,
+.cm-editor .tok-regexp {
+  color: var(--state-running);
+}
+
+.cm-editor .tok-number {
+  color: var(--state-warn);
+}
+
+.cm-editor .tok-variableName,
+.cm-editor .tok-variableName2,
+.cm-editor .tok-macroName {
+  color: var(--text-strong);
+}
+
+.cm-editor .tok-propertyName,
+.cm-editor .tok-attributeName,
+.cm-editor .tok-labelName {
+  color: var(--state-done);
+}
+
+.cm-editor .tok-operator,
+.cm-editor .tok-punctuation {
+  color: var(--text-muted);
+}
+
+.cm-editor .tok-atom,
+.cm-editor .tok-bool,
+.cm-editor .tok-literal {
+  color: var(--accent);
+}
+
+.cm-editor .tok-heading,
+.cm-editor .tok-strong {
+  color: var(--text-strong);
+  font-weight: 650;
+}
+
+.cm-editor .tok-emphasis {
+  font-style: italic;
+}
+
+.cm-editor .tok-link,
+.cm-editor .tok-url {
+  color: var(--state-info);
+}
+
+.cm-editor .tok-invalid {
+  color: var(--state-error);
+}
+
+.cm-editor .tok-inserted {
+  color: var(--state-running);
+}
+
+.cm-editor .tok-deleted {
+  color: var(--state-error);
+}

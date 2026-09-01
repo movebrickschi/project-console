@@ -31,6 +31,25 @@ const routes: RouteRecordRaw[] = [
     meta: { title: "运行" },
   },
   {
+    path: "/hosts",
+    name: "hosts",
+    component: () => import("../views/HostsView.vue"),
+    meta: { title: "主机" },
+  },
+  {
+    path: "/console",
+    name: "console",
+    component: () => import("../views/LocalConsoleView.vue"),
+    meta: { title: "本地" },
+  },
+  {
+    path: "/ssh",
+    name: "ssh",
+    component: () => import("../views/SshTerminalView.vue"),
+    meta: { title: "终端" },
+  },
+  { path: "/files", name: "files", redirect: { name: "ssh" } },
+  {
     path: "/settings",
     name: "settings",
     component: () => import("../views/SettingsView.vue"),

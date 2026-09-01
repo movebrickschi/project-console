@@ -138,6 +138,10 @@ pub enum ErrorCode {
     ServerUnavailable = -32050,
     ProcessFailure = -32100,
     StorageFailure = -32200,
+    SshFailure = -32300,
+    SftpFailure = -32400,
+    /// The file exceeds the in-app edit size cap; download it instead.
+    FileTooLarge = -32401,
 }
 
 impl ErrorCode {

@@ -4,30 +4,78 @@ import { ErrorCode } from "./generated";
 import type {
   AckResult,
   ArchiveProjectParams,
+  AttachShellSessionParams,
+  AttachShellSessionResult,
+  AttachSshSessionParams,
+  AttachSshSessionResult,
+  CloseSftpSessionParams,
+  CloseShellSessionParams,
+  CloseSshSessionParams,
   CommandResult,
   ConnectionStatus,
   CreateCommandParams,
+  CreateHostParams,
   CreateProjectParams,
   DeleteCommandParams,
+  DeleteHostParams,
   DeleteProjectParams,
   DeleteResult,
+  DeleteSftpEntryParams,
+  ClearTerminalHistoryParams,
   DetectCommandsParams,
   DetectCommandsResult,
+  DownloadSftpFileParams,
+  GetHostMonitorParams,
+  HostMonitorResult,
   GetProjectParams,
   GetRunParams,
+  HostResult,
+  KillHostProcessParams,
   ListCommandsParams,
   ListCommandsResult,
+  ListHostConnectionsParams,
+  ListHostConnectionsResult,
+  ListHostPathsParams,
+  ListHostPathsResult,
+  ListHostProcessesParams,
+  ListHostProcessesResult,
+  ListHostsParams,
+  ListHostsResult,
   ListProjectsParams,
   ListProjectsResult,
   ListRunsParams,
   ListRunsResult,
+  ListSftpDirectoryParams,
+  ListSftpDirectoryResult,
+  ListSftpSessionsResult,
+  ListShellSessionsResult,
+  ListSshSessionsResult,
+  ListTerminalHistoryParams,
+  ListTerminalHistoryResult,
+  OpenSftpSessionParams,
+  OpenShellSessionParams,
+  OpenSshSessionParams,
+  PackDownloadSftpParams,
+  PackUploadSftpParams,
   ProjectResult,
+  ReadSftpFileParams,
+  ReadSftpFileResult,
+  RecordTerminalHistoryParams,
+  RealpathSftpParams,
+  RealpathSftpResult,
+  RenameShellSessionParams,
   ReorderCommandsParams,
+  ResizeShellSessionParams,
+  ResizeSshSessionParams,
   RestartRunParams,
   RpcMethod,
   RunResult,
   SetProjectPinnedParams,
   SettingsResult,
+  SftpSessionResult,
+  SftpTransferResult,
+  ShellSessionResult,
+  SshSessionResult,
   StartRunParams,
   StopRunParams,
   SubscribeParams,
@@ -35,10 +83,16 @@ import type {
   SystemInfoResult,
   TailLogsParams,
   TailLogsResult,
+  TerminalHistoryResult,
   UnsubscribeParams,
   UpdateCommandParams,
+  UpdateHostParams,
   UpdateProjectParams,
   UpdateSettingsParams,
+  UploadSftpFileParams,
+  WriteSftpFileParams,
+  WriteShellSessionParams,
+  WriteSshSessionParams,
 } from "./generated";
 import { toDaemonError } from "./errors";
 
@@ -199,9 +253,75 @@ export const api = {
 
   tailLogs: (params: TailLogsParams) => rpc<TailLogsResult>("logs.tail", params),
 
+  listHosts: (params: ListHostsParams) => rpc<ListHostsResult>("hosts.list", params),
+  createHost: (params: CreateHostParams) => rpc<HostResult>("hosts.create", params),
+  updateHost: (params: UpdateHostParams) => rpc<HostResult>("hosts.update", params),
+  deleteHost: (params: DeleteHostParams) => rpc<DeleteResult>("hosts.delete", params),
+
+  openSshSession: (params: OpenSshSessionParams) => rpc<SshSessionResult>("ssh.open", params),
+  writeSshSession: (params: WriteSshSessionParams) => rpc<AckResult>("ssh.write", params),
+  resizeSshSession: (params: ResizeSshSessionParams) => rpc<AckResult>("ssh.resize", params),
+  closeSshSession: (params: CloseSshSessionParams) => rpc<AckResult>("ssh.close", params),
+  listSshSessions: () => rpc<ListSshSessionsResult>("ssh.list"),
+  attachSshSession: (params: AttachSshSessionParams) =>
+    rpc<AttachSshSessionResult>("ssh.attach", params),
+  getHostMonitor: (params: GetHostMonitorParams) => rpc<HostMonitorResult>("ssh.monitor", params),
+  listHostProcesses: (params: ListHostProcessesParams) =>
+    rpc<ListHostProcessesResult>("ssh.processes", params),
+  listHostConnections: (params: ListHostConnectionsParams) =>
+    rpc<ListHostConnectionsResult>("ssh.connections", params),
+  killHostProcess: (params: KillHostProcessParams) => rpc<AckResult>("ssh.killProcess", params),
+  listHostPaths: (params: ListHostPathsParams) => rpc<ListHostPathsResult>("ssh.listPaths", params),
+  listTerminalHistory: (params: ListTerminalHistoryParams) =>
+    rpc<ListTerminalHistoryResult>("ssh.historyList", params),
+  recordTerminalHistory: (params: RecordTerminalHistoryParams) =>
+    rpc<TerminalHistoryResult>("ssh.historyRecord", params),
+  clearTerminalHistory: (params: ClearTerminalHistoryParams) =>
+    rpc<AckResult>("ssh.historyClear", params),
+
+  openShellSession: (params: OpenShellSessionParams) =>
+    rpc<ShellSessionResult>("shell.open", params),
+  writeShellSession: (params: WriteShellSessionParams) => rpc<AckResult>("shell.write", params),
+  resizeShellSession: (params: ResizeShellSessionParams) => rpc<AckResult>("shell.resize", params),
+  closeShellSession: (params: CloseShellSessionParams) => rpc<AckResult>("shell.close", params),
+  listShellSessions: () => rpc<ListShellSessionsResult>("shell.list"),
+  attachShellSession: (params: AttachShellSessionParams) =>
+    rpc<AttachShellSessionResult>("shell.attach", params),
+  renameShellSession: (params: RenameShellSessionParams) =>
+    rpc<ShellSessionResult>("shell.rename", params),
+
+  openSftpSession: (params: OpenSftpSessionParams) => rpc<SftpSessionResult>("sftp.open", params),
+  listSftpSessions: () => rpc<ListSftpSessionsResult>("sftp.sessions"),
+  listSftpDirectory: (params: ListSftpDirectoryParams) =>
+    rpc<ListSftpDirectoryResult>("sftp.list", params),
+  realpathSftp: (params: RealpathSftpParams) => rpc<RealpathSftpResult>("sftp.realpath", params),
+  readSftpFile: (params: ReadSftpFileParams) => rpc<ReadSftpFileResult>("sftp.read", params),
+  writeSftpFile: (params: WriteSftpFileParams) => rpc<AckResult>("sftp.write", params),
+  uploadSftpFile: (params: UploadSftpFileParams) => rpc<SftpTransferResult>("sftp.upload", params),
+  downloadSftpFile: (params: DownloadSftpFileParams) =>
+    rpc<SftpTransferResult>("sftp.download", params),
+  packUploadSftp: (params: PackUploadSftpParams) =>
+    rpc<SftpTransferResult>("sftp.packUpload", params),
+  packDownloadSftp: (params: PackDownloadSftpParams) =>
+    rpc<SftpTransferResult>("sftp.packDownload", params),
+  deleteSftpEntry: (params: DeleteSftpEntryParams) => rpc<AckResult>("sftp.delete", params),
+  closeSftpSession: (params: CloseSftpSessionParams) => rpc<AckResult>("sftp.close", params),
+
   subscribe: (params: SubscribeParams) => rpc<SubscribeResult>("events.subscribe", params),
   unsubscribe: (params: UnsubscribeParams) => rpc<AckResult>("events.unsubscribe", params),
 
   getSettings: () => rpc<SettingsResult>("settings.get"),
   updateSettings: (params: UpdateSettingsParams) => rpc<SettingsResult>("settings.update", params),
 };
+
+/** Reads a local image as a data URL for the terminal backdrop. */
+export async function readLocalImage(path: string): Promise<string> {
+  if (!isDesktopHost()) {
+    hostUnavailable();
+  }
+  try {
+    return await invoke<string>("read_local_image", { path });
+  } catch (error) {
+    throw toDaemonError(error);
+  }
+}

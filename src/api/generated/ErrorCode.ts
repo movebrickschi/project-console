@@ -3,4 +3,4 @@
 /**
  * Stable JSON-RPC and application-specific error codes.
  */
-export enum ErrorCode { "ParseError" = -32700, "InvalidRequest" = -32600, "MethodNotFound" = -32601, "InvalidParams" = -32602, "InternalError" = -32603, "Unauthenticated" = -32001, "IncompatibleProtocol" = -32002, "NotFound" = -32004, "Conflict" = -32009, "Validation" = -32022, "ServerUnavailable" = -32050, "ProcessFailure" = -32100, "StorageFailure" = -32200 }
+export enum ErrorCode { "ParseError" = -32700, "InvalidRequest" = -32600, "MethodNotFound" = -32601, "InvalidParams" = -32602, "InternalError" = -32603, "Unauthenticated" = -32001, "IncompatibleProtocol" = -32002, "NotFound" = -32004, "Conflict" = -32009, "Validation" = -32022, "ServerUnavailable" = -32050, "ProcessFailure" = -32100, "StorageFailure" = -32200, "SshFailure" = -32300, "SftpFailure" = -32400, "FileTooLarge" = -32401 }

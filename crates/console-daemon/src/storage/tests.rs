@@ -172,6 +172,8 @@ async fn repositories_round_trip_entities_and_enforce_foreign_keys() {
         max_runs_per_command: 50,
         default_stop_timeout_ms: 8_000,
         launch_daemon_at_login: true,
+        terminal_background_path: None,
+        terminal_background_opacity: 22,
     };
     repositories
         .settings

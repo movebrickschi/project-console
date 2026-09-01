@@ -525,6 +525,8 @@ async fn high_volume_capture_rotates_retains_and_reports_unavailable_sequences()
                 max_runs_per_command: 200,
                 default_stop_timeout_ms: 10_000,
                 launch_daemon_at_login: false,
+                terminal_background_path: None,
+                terminal_background_opacity: 22,
             },
             UtcTimestamp::new("2026-07-30T00:00:00Z"),
         )

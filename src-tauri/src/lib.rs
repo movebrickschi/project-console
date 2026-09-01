@@ -11,6 +11,14 @@ mod daemon;
 mod locate;
 mod tray;
 
+use std::{
+    fs::{self, OpenOptions},
+    path::Path,
+    sync::Mutex,
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use console_proto::AppPaths;
 use tauri::{Manager as _, WindowEvent};
 use tracing::{error, warn};
 use tracing_subscriber::EnvFilter;
@@ -30,6 +38,36 @@ fn launch_at_login_enabled() -> Result<bool, autostart::AutostartError> {
     autostart::is_enabled()
 }
 
+const TERMINAL_BACKGROUND_LIMIT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Reads a local image as a data URL so the terminal can use it as a backdrop
+/// without granting the WebView filesystem access.
+#[tauri::command]
+fn read_local_image(path: String) -> Result<String, String> {
+    let path = Path::new(&path);
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return Err("只支持 png、jpeg、webp、gif 图片".to_owned()),
+    };
+    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("所选路径不是文件".to_owned());
+    }
+    if metadata.len() > TERMINAL_BACKGROUND_LIMIT_BYTES {
+        return Err("图片超过 8 MiB".to_owned());
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
 /// Runs the desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -41,13 +79,17 @@ pub fn run() {
         // Hands a managed service's own address to the system browser. The
         // capability restricts it to http/https so no local path can be opened.
         .plugin(tauri_plugin_opener::init())
+        // OS toasts so a run that succeeds while the window is in the tray
+        // still shows up at the bottom-right of the desktop.
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             daemon::daemon_status,
             daemon::daemon_reconnect,
             daemon::daemon_call,
             locate::open_project_directory,
             set_launch_at_login,
-            launch_at_login_enabled
+            launch_at_login_enabled,
+            read_local_image
         ])
         .setup(|app| {
             if let Err(error) = daemon::initialize(app.handle()) {
@@ -77,9 +119,25 @@ pub fn run() {
 
 fn initialize_tracing() {
     let filter = EnvFilter::try_from_env("PROJECT_CONSOLE_LOG")
-        .unwrap_or_else(|_| EnvFilter::new("info,project_console_lib=debug"));
-    let _ = tracing_subscriber::fmt()
+        .unwrap_or_else(|_| EnvFilter::new("info,project_console_lib=debug,console_client=debug"));
+    let subscriber = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(true)
-        .try_init();
+        .with_ansi(false);
+
+    // Release builds are a Windows GUI subsystem binary: stdout goes nowhere.
+    // Mirror tracing into the data directory so a stuck handshake is diagnosable.
+    if let Ok(paths) = AppPaths::discover() {
+        let _ = fs::create_dir_all(paths.log_directory());
+        if let Ok(file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(paths.log_directory().join("gui.log"))
+        {
+            let _ = subscriber.with_writer(Mutex::new(file)).try_init();
+            return;
+        }
+    }
+
+    let _ = subscriber.try_init();
 }

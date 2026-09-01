@@ -1,8 +1,13 @@
 # 项目控制台
 
-面向本地开发者的桌面控制台：集中登记项目、维护项目命令、启动与停止后台服务、观察运行状态并查看日志。
+面向本地开发者的桌面控制台：集中登记项目、维护项目命令、启动与停止后台服务、观察运行状态并查看日志；
+另有 SSH 控制台：登记远程主机（分组、标签、密码或私钥认证）并直接打开交互终端。
+打开的 SSH 终端与 SFTP 文件会话共用一条顶栏标签（点 `+` 选主机），切标签不断开会话。
+本地控制台单独走侧栏「本地」和自己的标签栏，不和 SSH 混在一起。
+SSH 终端左侧显示远端系统监控（CPU / 内存 / 交换 / 负载 / 网卡 / 磁盘），下方命令栏可翻历史、按字段改参数、挑路径；文件页支持打包上传/下载（tar.gz 自动压缩解压）。不包含云端同步。
 
 界面（Tauri 2 + Vue 3）与状态（Rust 守护进程 + SQLite）分离：**GUI 关闭后，已启动的服务继续运行**。
+SSH 会话同样由守护进程托管：关掉窗口不断线，重开窗口自动回放缓冲并接续会话（类似本地 tmux）。
 
 关闭窗口只是收进系统托盘，托盘图标左键点击可重新打开；右键菜单里的「退出（服务继续运行）」只关掉界面，
 「退出并停止所有服务」才会有序停止守护进程与它托管的全部进程树。
@@ -26,6 +31,11 @@ project-console (Tauri GUI)  ──IPC──▶  project-console-daemon (sidecar
 
 - SQLite 连接与子进程句柄只存在于守护进程；GUI 只通过 IPC 读写。
 - 会话凭据（`runtime.json` 中的 token）只存在于 Rust 侧，永不进入 WebView。
+- SSH 主机的密码与私钥口令保存在操作系统凭据库（Windows Credential Manager / macOS Keychain /
+  Linux Secret Service），SQLite 只记录“是否已存”。保存后协议层无法读回，界面只能替换或清除。
+- SSH 服务器公钥按 trust-on-first-use 记录在 `ssh_known_hosts` 表；指纹变化时拒绝连接并报错。
+- SSH 终端数据走事件管道（带序号的 base64 分片），推送丢失由 `ssh.gap` + `ssh.attach`
+  从守护进程侧的回放缓冲（每会话约 2 MB）补齐，与日志的 seq/gap/tail 机制同构。
 - 数据位置：Windows `%LOCALAPPDATA%\ProjectConsole`，Unix `$XDG_DATA_HOME/project-console`（可用 `PROJECT_CONSOLE_DATA_DIR` 覆盖）。
 - 界面动效有统一的时长与曲线约定，也明确写了哪些地方**故意不加**；动 UI 之前先看 [docs/界面动效.md](docs/界面动效.md)。
 
@@ -33,7 +43,8 @@ project-console (Tauri GUI)  ──IPC──▶  project-console-daemon (sidecar
 
 - Rust 1.85+（workspace edition 2024）
 - Node.js 20+ 与 pnpm 10（`packageManager` 已固定版本）
-- Windows 需要 WebView2 运行时（安装包会按需下载）；Linux 需要 `webkit2gtk`、`libayatana-appindicator` 等 Tauri 依赖
+- Windows 需要 WebView2 运行时（安装包会按需下载）；Linux 需要 `webkit2gtk`、`libayatana-appindicator` 等 Tauri 依赖，
+  另外 SSH 凭据存储依赖 `libdbus-1`（keyring 的 Secret Service 后端）
 
 ## 开发
 
@@ -131,6 +142,8 @@ pnpm build                    # 生产前端构建
   旧二进制：测试会先比对 exe 与 `crates/console-daemon/src` 的时间戳，过期时直接报“binary is older than”。
 - 端到端冒烟位于 `crates/console-client/tests/end_to_end.rs`，覆盖：数据持久化、GUI 退出后服务存活、
   GUI 重开后状态恢复、整棵进程树停止、日志按序号恢复、命令删除回收日志目录。
+- SSH 端到端位于 `crates/console-client/tests/ssh_end_to_end.rs`：测试内起一个 russh 回显服务器，
+  覆盖主机登记（私钥认证，不触碰系统凭据库）、会话建立、终端数据按序推送、`ssh.attach` 回放与关闭。
 - 前端测试通过 vitest alias 把 `@tauri-apps/api/*` 换成可编程假宿主（`src/test/harness.ts`），
   无需 WebView 即可断言视图行为。
 

@@ -47,3 +47,8 @@ export function toDaemonError(error: unknown): DaemonError {
 export function isConflict(error: DaemonError): boolean {
   return error.code === ErrorCode.Conflict;
 }
+
+/** True when the referenced entity is already gone. */
+export function isNotFound(error: DaemonError): boolean {
+  return error.code === ErrorCode.NotFound;
+}

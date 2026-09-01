@@ -164,6 +164,56 @@ describe("CommandsPanel", () => {
     expect(fixtures.created[0]?.args).toEqual(["my script.js", "--port", "3000"]);
   });
 
+  it("keeps a shell command line as one script so && is not split into args", async () => {
+    const fixtures = setup([]);
+    const wrapper = await mountPanel();
+
+    await buttonByText(wrapper, "新增命令")?.trigger("click");
+    await flushPromises();
+
+    await wrapper.get("#command-name").setValue("运行sit环境");
+    await wrapper.get("#command-mode").setValue("shell");
+    await wrapper.get("#command-mode").trigger("change");
+    await wrapper.get("#command-line").setValue("npm install && npm run dev:sit");
+    await flushPromises();
+
+    expect(wrapper.get(".preview").text()).toBe("npm install && npm run dev:sit");
+
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(fixtures.created[0]?.executionMode).toBe("shell");
+    expect(fixtures.created[0]?.program).toBe("npm install && npm run dev:sit");
+    expect(fixtures.created[0]?.args).toEqual([]);
+  });
+
+  it("collapses an already-split line when switching to shell mode", async () => {
+    const fixtures = setup([]);
+    const wrapper = await mountPanel();
+
+    await buttonByText(wrapper, "新增命令")?.trigger("click");
+    await flushPromises();
+
+    await wrapper.get("#command-name").setValue("运行sit环境");
+    await wrapper.get("#command-line").setValue("npm install && npm run dev:sit");
+    await flushPromises();
+
+    expect(wrapper.get(".preview").text()).toContain("&&");
+    expect(wrapper.text()).toContain("请改成「通过");
+
+    await wrapper.get("#command-mode").setValue("shell");
+    await wrapper.get("#command-mode").trigger("change");
+    await flushPromises();
+
+    expect(wrapper.get(".preview").text()).toBe("npm install && npm run dev:sit");
+
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(fixtures.created[0]?.program).toBe("npm install && npm run dev:sit");
+    expect(fixtures.created[0]?.args).toEqual([]);
+  });
+
   it("offers the commands the project declares and fills the form from one", async () => {
     const fixtures = setup(
       [],

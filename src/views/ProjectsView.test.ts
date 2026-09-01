@@ -2,6 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 
 import type { CreateProjectParams, ListProjectsParams, Project } from "../api/generated";
+import { useConnectionStore } from "../stores/connection";
 import { installFakeHost, sampleProject, type FakeHost } from "../test/harness";
 import { setDirectoryPickerResult } from "../test/tauri-dialog";
 import ProjectsView from "./ProjectsView.vue";
@@ -130,6 +131,29 @@ describe("ProjectsView", () => {
     expect(wrapper.text()).toContain("main");
     expect(wrapper.text()).not.toContain("归档项目");
     expect(wrapper.text()).toContain("共 1 个项目");
+  });
+
+  it("retries the list after a first daemon disconnect", async () => {
+    let available = false;
+    installFakeHost({
+      "projects.list": () => {
+        if (!available) {
+          throw { code: -32050, message: "the daemon is not connected" };
+        }
+        return { items: [sampleProject()], total: 1 };
+      },
+    });
+
+    const wrapper = await mountView();
+    expect(wrapper.text()).toContain("the daemon is not connected");
+    expect(wrapper.text()).not.toContain("示例项目");
+
+    available = true;
+    useConnectionStore().sessionEpoch += 1;
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("示例项目");
+    expect(wrapper.text()).not.toContain("the daemon is not connected");
   });
 
   it("sends search, tag and archive filters to the daemon", async () => {

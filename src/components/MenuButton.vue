@@ -125,7 +125,7 @@ onBeforeUnmount(detach);
   display: grid;
   min-width: 132px;
   padding: var(--space-1);
-  border: 1px solid var(--line-soft);
+  border: none;
   border-radius: var(--radius-md);
   background: var(--surface-raised);
   box-shadow: var(--shadow-md);

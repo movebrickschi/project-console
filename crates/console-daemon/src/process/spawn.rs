@@ -534,14 +534,9 @@ fn invocation(command: &Command) -> Invocation {
 
 #[cfg(unix)]
 fn shell_invocation(command: &Command) -> Invocation {
-    let mut script = command.program.clone();
-    for argument in &command.args {
-        script.push(' ');
-        script.push_str(&quote_posix(argument));
-    }
     Invocation {
         program: OsString::from("/bin/sh"),
-        args: vec!["-c".into(), script.into()],
+        args: vec!["-c".into(), compose_shell_script(command).into()],
     }
 }
 
@@ -552,11 +547,7 @@ fn quote_posix(value: &str) -> String {
 
 #[cfg(windows)]
 fn shell_invocation(command: &Command) -> Invocation {
-    let mut script = command.program.clone();
-    for argument in &command.args {
-        script.push(' ');
-        script.push_str(&quote_cmd(argument));
-    }
+    let script = compose_shell_script(command);
     let shell = std::env::var_os("COMSPEC")
         .or_else(|| resolve_system_executable("cmd.exe").map(PathBuf::into_os_string))
         .unwrap_or_else(|| OsString::from("cmd.exe"));
@@ -567,6 +558,65 @@ fn shell_invocation(command: &Command) -> Invocation {
         // here is what keeps the composed script intact.
         raw_script: Some(OsString::from(format!("\"{script}\""))),
     }
+}
+
+/// Joins `program` and `args` into the script the system shell will read.
+///
+/// The form stores a typed line as structured tokens, so `npm install && npm
+/// run dev` arrives as `["install", "&&", "npm", "run", "dev"]`. Quoting every
+/// token would turn `&&` into `"&&"` and hand it to `npm` as a package name.
+/// Standalone operators stay raw so chaining, pipes and redirects work;
+/// everything else is quoted so spaces and metacharacters still reach the child
+/// unchanged.
+fn compose_shell_script(command: &Command) -> String {
+    let mut script = command.program.clone();
+    for argument in &command.args {
+        script.push(' ');
+        if is_shell_operator(argument) {
+            script.push_str(argument);
+        } else {
+            script.push_str(&quote_shell_argument(argument));
+        }
+    }
+    script
+}
+
+fn is_shell_operator(token: &str) -> bool {
+    matches!(
+        token,
+        "&&" | "||"
+            | "|"
+            | "|&"
+            | ";"
+            | "&"
+            | "<"
+            | ">"
+            | ">>"
+            | ">&"
+            | "2>"
+            | "2>>"
+            | "2>&1"
+            | "1>"
+            | "1>>"
+            | "1>&2"
+            | "("
+            | ")"
+    )
+}
+
+#[cfg(unix)]
+fn quote_shell_argument(value: &str) -> String {
+    quote_posix(value)
+}
+
+#[cfg(windows)]
+fn quote_shell_argument(value: &str) -> String {
+    quote_cmd(value)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn quote_shell_argument(value: &str) -> String {
+    value.to_owned()
 }
 
 /// Quotes a shell-mode argument so the child recovers it verbatim.
@@ -968,6 +1018,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn shell_operators_stay_unquoted_so_chaining_survives_the_form_split() {
+        let mut command = command_fixture("npm");
+        command.execution_mode = ExecutionMode::Shell;
+        command.args = vec![
+            "install".to_owned(),
+            "&&".to_owned(),
+            "npm".to_owned(),
+            "run".to_owned(),
+            "dev:sit".to_owned(),
+        ];
+        let shell = invocation(&command);
+
+        assert_eq!(
+            shell.raw_script,
+            Some(OsString::from(
+                "\"npm \"install\" && \"npm\" \"run\" \"dev:sit\"\""
+            ))
+        );
+        // A token that merely contains metacharacters is still an argument.
+        command.args = vec!["a&b|c>d".to_owned()];
+        let quoted = invocation(&command);
+        assert_eq!(
+            quoted.raw_script,
+            Some(OsString::from("\"npm \"a&b|c>d\"\""))
+        );
+    }
+
     fn command_fixture(program: &str) -> Command {
         Command {
             id: "command-1".into(),
@@ -985,5 +1063,55 @@ mod tests {
             created_at: console_proto::UtcTimestamp::new("2026-07-31T00:00:00Z"),
             updated_at: console_proto::UtcTimestamp::new("2026-07-31T00:00:00Z"),
         }
+    }
+}
+
+#[cfg(test)]
+mod shell_script_tests {
+    use super::*;
+    use console_proto::{Command, ExecutionMode, RestartPolicy, UtcTimestamp};
+
+    fn command(program: &str, args: &[&str]) -> Command {
+        Command {
+            id: "command-1".into(),
+            project_id: "project-1".into(),
+            name: "Fixture".to_owned(),
+            program: program.to_owned(),
+            args: args.iter().map(|argument| (*argument).to_owned()).collect(),
+            cwd: None,
+            env: std::collections::BTreeMap::new(),
+            execution_mode: ExecutionMode::Shell,
+            autostart: false,
+            restart_policy: RestartPolicy::Never,
+            stop_timeout_ms: 5_000,
+            sort_order: 0,
+            created_at: UtcTimestamp::new("2026-07-31T00:00:00Z"),
+            updated_at: UtcTimestamp::new("2026-07-31T00:00:00Z"),
+        }
+    }
+
+    #[test]
+    fn compose_leaves_chaining_operators_raw() {
+        let script =
+            compose_shell_script(&command("npm", &["install", "&&", "npm", "run", "dev:sit"]));
+        assert_eq!(
+            script,
+            format!(
+                "npm {} && {} {} {}",
+                quote_shell_argument("install"),
+                quote_shell_argument("npm"),
+                quote_shell_argument("run"),
+                quote_shell_argument("dev:sit"),
+            )
+        );
+    }
+
+    #[test]
+    fn compose_still_quotes_metacharacters_inside_an_argument() {
+        let script = compose_shell_script(&command("echo", &["a&b|c>d"]));
+        assert_eq!(script, format!("echo {}", quote_shell_argument("a&b|c>d")));
+        assert!(!is_shell_operator("a&b|c>d"));
+        assert!(is_shell_operator("&&"));
+        assert!(is_shell_operator("2>&1"));
     }
 }

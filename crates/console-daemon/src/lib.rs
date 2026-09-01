@@ -17,6 +17,8 @@ mod runtime_file;
 mod server;
 mod services;
 mod session;
+mod shell;
+mod ssh;
 mod storage;
 mod transport;
 
@@ -27,6 +29,7 @@ pub use diagnostics::{
 pub use error::{DaemonError, DaemonResult};
 pub use server::{DaemonShutdown, RunningDaemon};
 pub use storage::{
-    CommandDeleteOutcome, CommandRepository, ProjectRepository, Repositories, RunRepository,
-    SettingsRepository, Storage, StorageError,
+    CommandDeleteOutcome, CommandRepository, HostRepository, ProjectRepository, Repositories,
+    RunRepository, SettingsRepository, SshKnownHostRepository, Storage, StorageError,
+    TerminalHistoryRepository,
 };

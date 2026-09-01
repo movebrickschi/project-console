@@ -3,4 +3,4 @@
 /**
  * Event topics clients can subscribe to.
  */
-export type EventTopic = "projects" | "commands" | "runs" | "logs" | "daemon";
+export type EventTopic = "projects" | "commands" | "runs" | "logs" | "ssh" | "shell" | "sftp" | "daemon";

@@ -87,10 +87,10 @@ kbd,
   gap: var(--space-2);
   min-height: 32px;
   padding: 0 var(--space-3);
-  border: 1px solid var(--line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   color: var(--text-default);
-  background: var(--surface-raised);
+  background: var(--surface-control);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -236,10 +236,12 @@ kbd,
   width: 100%;
   min-height: 32px;
   padding: 5px var(--space-3);
-  border: 1px solid var(--line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: var(--surface-raised);
-  transition: border-color var(--transition);
+  background: var(--surface-control);
+  transition:
+    border-color var(--transition),
+    background var(--transition);
 }
 
 .textarea {
@@ -250,6 +252,12 @@ kbd,
 .input:hover,
 .select:hover,
 .textarea:hover {
+  border-color: var(--line-soft);
+}
+
+.input:focus,
+.select:focus,
+.textarea:focus {
   border-color: var(--line-strong);
 }
 
@@ -280,7 +288,7 @@ kbd,
 
 /* Surfaces */
 .card {
-  border: 1px solid var(--line-soft);
+  border: none;
   border-radius: var(--radius-md);
   background: var(--surface-raised);
   box-shadow: var(--shadow-sm);
@@ -291,8 +299,11 @@ kbd,
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--line-soft);
+  padding: var(--space-4) var(--space-4) var(--space-2);
+}
+
+.panel-title:not(:first-child) {
+  padding-top: var(--space-5);
 }
 
 /* Badges carry lifecycle state only, and always with a dot. Static attributes
@@ -402,10 +413,11 @@ kbd,
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px var(--space-2);
-  border: 1px solid var(--line-soft);
+  padding: 2px var(--space-2);
+  border: 1px solid transparent;
   border-radius: var(--radius-pill);
   color: var(--text-muted);
+  background: var(--surface-control);
   font-size: 11px;
   font-weight: 600;
 }
@@ -421,7 +433,6 @@ kbd,
    an attribute of the rows, and it should read as one of them rather than as
    an action sitting next to them. Pair it with `aria-pressed`. */
 .tag--button {
-  background: none;
   cursor: pointer;
   transition:
     background var(--transition),

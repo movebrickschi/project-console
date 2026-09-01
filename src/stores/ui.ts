@@ -1,6 +1,8 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
+import { notifyDesktop } from "../api/desktopNotification";
+import { applyWindowTheme } from "../api/desktopWindow";
 import type { DaemonError } from "../api/errors";
 import type { ThemePreference } from "../api/generated";
 
@@ -48,9 +50,24 @@ export const useUiStore = defineStore("ui", () => {
     notify("error", message, `错误码 ${error.code}`);
   }
 
+  /**
+   * In-app toast plus an OS toast. The OS toast is what shows at the screen
+   * corner when the window is hidden, unfocused, or sitting in the tray.
+   */
+  function announceSuccess(message: string, detail?: string): void {
+    notify("success", message, detail);
+    void notifyDesktop(detail === undefined ? message : `${message} · ${detail}`);
+  }
+
+  function announceFailure(message: string, detail?: string): void {
+    notify("error", message, detail);
+    void notifyDesktop(detail === undefined ? message : `${message} · ${detail}`);
+  }
+
   function applyResolvedTheme(theme: ResolvedTheme): void {
     resolvedTheme.value = theme;
     document.documentElement.dataset["theme"] = theme;
+    void applyWindowTheme(theme);
   }
 
   function systemTheme(): ResolvedTheme {
@@ -80,6 +97,8 @@ export const useUiStore = defineStore("ui", () => {
     preference,
     resolvedTheme,
     notify,
+    announceSuccess,
+    announceFailure,
     reportError,
     dismiss,
     setThemePreference,

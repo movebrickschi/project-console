@@ -46,8 +46,9 @@ function storedWidth(): number {
 
 /**
  * The shell drawer: an icon rail that opens to the full menu while it is being
- * used, at a width the user chose. Nothing latches it open, so the rail is the
- * resting state and there is no setting to restore beyond that width.
+ * used, at a width the user chose, and pushes the workspace instead of covering
+ * it. Nothing latches it open, so the rail is the resting state and there is
+ * no setting to restore beyond that width.
  */
 export const useSidebarStore = defineStore("sidebar", () => {
   const hovered = ref(false);
@@ -79,7 +80,7 @@ export const useSidebarStore = defineStore("sidebar", () => {
     }, SIDEBAR_HOVER_DELAY);
   }
 
-  /** Leaving closes at once: the drawer is over the view and owes it the room. */
+  /** Leaving closes at once so the workspace gets the column back. */
   function pointerLeave(): void {
     cancelPendingOpen();
     hovered.value = false;

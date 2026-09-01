@@ -170,6 +170,7 @@ impl DaemonClient {
                 "the handshake is owned by the daemon client".to_owned(),
             ));
         }
+        self.wait_until_ready().await?;
         let (id, receiver, writer) = {
             let mut shared = lock(&self.inner.shared);
             let writer = shared.writer.clone().ok_or(ClientError::Disconnected)?;
@@ -213,6 +214,46 @@ impl DaemonClient {
         let params = serde_json::to_value(params)?;
         let result = self.call(method, params).await?;
         Ok(serde_json::from_value(result)?)
+    }
+
+    /// Holds the first RPC until the opening handshake finishes.
+    ///
+    /// The WebView mounts immediately and fires snapshot requests while the
+    /// sidecar is still coming up. Failing those as "not connected" made Retry
+    /// look broken: it issued the same call against a client that was still in
+    /// `Connecting`. Later reconnect attempts fail fast so a missing daemon
+    /// does not stall every click for the full wait.
+    async fn wait_until_ready(&self) -> Result<(), ClientError> {
+        const READY_WAIT: Duration = Duration::from_secs(15);
+        let deadline = tokio::time::Instant::now() + READY_WAIT;
+        loop {
+            {
+                let shared = lock(&self.inner.shared);
+                if shared.writer.is_some() {
+                    return Ok(());
+                }
+                if shared.status.incompatible {
+                    return Err(ClientError::IncompatibleProtocol {
+                        expected: PROTOCOL_VERSION,
+                        actual: shared.status.protocol_version.unwrap_or(0),
+                    });
+                }
+                if self.inner.stopped() {
+                    return Err(ClientError::Disconnected);
+                }
+                match shared.status.state {
+                    ConnectionState::Connecting => {}
+                    ConnectionState::Connected => {}
+                    ConnectionState::Reconnecting | ConnectionState::Unavailable => {
+                        return Err(ClientError::Disconnected);
+                    }
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ClientError::Disconnected);
+            }
+            self.inner.sleep_or_wake(Duration::from_millis(50)).await;
+        }
     }
 }
 
@@ -510,6 +551,7 @@ async fn handshake(
 
     lock(&inner.shared).writer = Some(outbound);
     inner.set_connected(&runtime, hello);
+    inner.wake.notify_waiters();
     info!(pid = runtime.pid, "daemon session established");
     Ok(closed_receiver)
 }

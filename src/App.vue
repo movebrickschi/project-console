@@ -1,28 +1,35 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { RouterLink, RouterView } from "vue-router";
+import { RouterLink, RouterView, useRoute } from "vue-router";
 
+import { prepareDesktopNotifications } from "./api/desktopNotification";
 import AppIcon from "./components/AppIcon.vue";
-import ConnectionBadge from "./components/ConnectionBadge.vue";
 import ToastStack from "./components/ToastStack.vue";
+import WorkspaceTabBar from "./components/WorkspaceTabBar.vue";
 import { useConnectionStore } from "./stores/connection";
 import { useSettingsStore } from "./stores/settings";
 import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
-  SIDEBAR_RAIL_WIDTH,
   useSidebarStore,
 } from "./stores/sidebar";
 import { useUiStore } from "./stores/ui";
+import appIcon from "../assets/app-icon.svg?url";
 
 const connection = useConnectionStore();
 const settings = useSettingsStore();
 const ui = useUiStore();
 const sidebar = useSidebarStore();
+const route = useRoute();
+
+const workspaceRoute = computed(() => route.name === "console" || route.name === "ssh");
 
 const navigation = [
   { name: "projects", label: "项目", hint: "登记与维护本地项目", icon: "projects" },
   { name: "runs", label: "运行", hint: "查看活动运行与日志", icon: "runs" },
+  { name: "hosts", label: "主机", hint: "登记远程 SSH 主机", icon: "hosts" },
+  { name: "console", label: "本地", hint: "打开本机 PowerShell", icon: "console" },
+  { name: "ssh", label: "终端", hint: "远程终端与文件会话", icon: "terminal" },
   { name: "settings", label: "设置", hint: "主题、日志与诊断", icon: "settings" },
 ] as const;
 
@@ -116,6 +123,7 @@ function onResizeKey(event: KeyboardEvent): void {
 
 onMounted(async () => {
   ui.setThemePreference("system");
+  void prepareDesktopNotifications();
   await connection.initialize();
   await settings.ensureLoaded();
 });
@@ -125,7 +133,6 @@ onMounted(async () => {
   <div
     class="app"
     :class="{ 'app--resizing': sidebar.resizing }"
-    :style="{ '--sidebar-rail': `${SIDEBAR_RAIL_WIDTH}px` }"
   >
     <aside
       ref="sidebarEl"
@@ -137,8 +144,16 @@ onMounted(async () => {
       @focusin="onFocusIn"
       @focusout="onFocusOut"
     >
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">PC</span>
+      <div class="brand" data-tauri-drag-region="deep">
+        <img
+          class="brand-mark"
+          :src="appIcon"
+          width="26"
+          height="26"
+          alt=""
+          draggable="false"
+          aria-hidden="true"
+        />
         <div class="brand-text">
           <p class="brand-eyebrow">PROJECT CONSOLE</p>
           <strong>项目控制台</strong>
@@ -170,8 +185,7 @@ onMounted(async () => {
             !
           </span>
         </p>
-        <!-- Advisory only, and the rail has no room for a sentence; the badge
-             above still says whether the connection is healthy. -->
+        <!-- 仅供参考，而轨道宽度容不下一整句；连接是否健康在设置页里还能看到。 -->
         <p v-else-if="connection.droppedEvents > 0" class="muted dropped">
           已丢弃 {{ connection.droppedEvents }} 条推送，界面已重新拉取快照。
         </p>
@@ -199,16 +213,14 @@ onMounted(async () => {
     </aside>
 
     <div class="main">
-      <header class="topbar">
-        <ConnectionBadge />
-        <span class="spacer"></span>
-        <span class="muted theme-hint">{{ ui.resolvedTheme === "dark" ? "深色" : "浅色" }}主题</span>
-      </header>
-
-      <main class="content scroll-y">
-        <RouterView v-slot="{ Component, route }">
+      <WorkspaceTabBar />
+      <main
+        class="content"
+        :class="{ 'scroll-y': !workspaceRoute, 'content--flush': workspaceRoute }"
+      >
+        <RouterView v-slot="{ Component, route: viewRoute }">
           <Transition name="view" mode="out-in">
-            <component :is="Component" :key="route.path" />
+            <component :is="Component" :key="viewRoute.path" />
           </Transition>
         </RouterView>
       </main>
@@ -232,24 +244,18 @@ onMounted(async () => {
   user-select: none;
 }
 
-/* Out of the flow, over the view: `.main` keeps a column the width of the rail,
-   and the drawer opens across the page rather than pushing it aside. Reflowing
-   every view in the app each time the pointer crossed the left edge would cost
-   more than the drawer is worth. This also anchors the drag handle. */
+/* In the flow: `.main` shrinks as the rail opens, instead of sitting under it.
+   The drag handle is `position: absolute` on this box, so this stays relative. */
 .sidebar {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
+  position: relative;
   z-index: 1;
   display: grid;
+  flex: none;
   grid-template-rows: auto 1fr auto;
   gap: var(--space-4);
   min-height: 0;
-  padding: var(--space-4);
-  border-right: 1px solid var(--line-soft);
+  padding: 0 var(--space-4) var(--space-4);
   background: var(--surface-sunken);
-  box-shadow: var(--shadow-md);
   /* The rail and the open menu differ in more than width, and every one of
      those differences is on this one duration and curve. Anything left to
      switch instantly lands in the first frame, and the panel is then seen to
@@ -258,15 +264,11 @@ onMounted(async () => {
      under a pointer the drawer is watched on the way out too. */
   transition:
     width var(--duration-2) var(--ease-out),
-    padding var(--duration-2) var(--ease-out),
-    box-shadow var(--duration-2) var(--ease-out);
+    padding var(--duration-2) var(--ease-out);
 }
 
-/* Closed it is part of the window, not a surface floating on it, so the shadow
-   goes with the width. */
 .sidebar--rail {
-  padding: var(--space-4) var(--space-2);
-  box-shadow: none;
+  padding: 0 var(--space-2) var(--space-4);
 }
 
 /* The width already follows the pointer; easing it as well makes it lag. */
@@ -277,6 +279,9 @@ onMounted(async () => {
 .brand {
   display: flex;
   align-items: center;
+  /* Taller than the 26px mark so the tile sits off the frameless window edge
+     while still lining up with the workspace title bar. */
+  height: calc(26px + var(--space-2) * 2);
   gap: var(--space-2);
   /* The wordmark keeps its own width while it fades, so without this it hangs
      past the closing edge for as long as the fade lasts. */
@@ -291,24 +296,19 @@ onMounted(async () => {
    free space opens mid-slide and centring eats it by pushing the mark right,
    only to pull it back once the panel catches up. Padding cannot do that —
    the mark travels from one offset to the other and never turns around.
-   5px is what centres a 34px mark in the rail's 44px of content. */
+   9px is what centres a 26px mark in the rail's 44px of content. */
 .sidebar--rail .brand {
   gap: 0;
-  padding-left: 5px;
+  padding-left: 9px;
 }
 
 .brand-mark {
-  display: grid;
+  display: block;
   flex: none;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius-sm);
-  color: var(--text-inverse);
-  background: var(--text-strong);
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
+  width: 26px;
+  height: 26px;
+  /* The asset already has its own rounded tile; extra radius would clip it. */
+  user-select: none;
 }
 
 /* Clipped away rather than taken out of the row: removing it would move the
@@ -500,27 +500,18 @@ onMounted(async () => {
      shorter than what it holds, and a short window clips the view instead of
      scrolling it. */
   min-height: 0;
-  /* The rail's column, held open whether or not the drawer is. */
-  margin-left: var(--sidebar-rail);
-}
-
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  height: 52px;
-  padding: 0 var(--space-4);
-  border-bottom: 1px solid var(--line-soft);
-  background: var(--surface-raised);
-}
-
-.theme-hint {
-  font-size: 12px;
 }
 
 .content {
   min-width: 0;
+  min-height: 0;
   padding: var(--space-4);
+}
+
+/* Terminal and file manager are the workspace itself: no page chrome around them. */
+.content--flush {
+  padding: 0;
+  overflow: hidden;
 }
 
 /* Views rise into place and leave upward, so a navigation reads as moving

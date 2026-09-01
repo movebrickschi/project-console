@@ -6,9 +6,12 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    Command, CommandId, DaemonInfo, EventTopic, ExecutionMode, LogEntry, LogGap, Project,
-    ProjectArchiveFilter, ProjectId, ProjectSort, RestartPolicy, Run, RunId, SessionId, Settings,
-    SubscriptionId, UtcTimestamp,
+    Command, CommandId, DaemonInfo, EventTopic, ExecutionMode, Host, HostConnection, HostId,
+    HostMonitorSnapshot, HostProcess, LogEntry, LogGap, Project, ProjectArchiveFilter, ProjectId,
+    ProjectSort, RemotePathEntry, RestartPolicy, Run, RunId, SessionId, Settings, SftpEntry,
+    SftpSessionId, SftpSessionInfo, SftpTransfer, ShellDataChunk, ShellSessionId, ShellSessionInfo,
+    SshAuthMethod, SshDataChunk, SshSessionId, SshSessionInfo, SubscriptionId,
+    TerminalHistoryEntry, TerminalHistoryKind, UtcTimestamp,
 };
 
 /// Every RPC method supported by protocol version 1.
@@ -64,6 +67,80 @@ pub enum RpcMethod {
     RunsRestart,
     #[serde(rename = "logs.tail")]
     LogsTail,
+    #[serde(rename = "hosts.list")]
+    HostsList,
+    #[serde(rename = "hosts.create")]
+    HostsCreate,
+    #[serde(rename = "hosts.update")]
+    HostsUpdate,
+    #[serde(rename = "hosts.delete")]
+    HostsDelete,
+    #[serde(rename = "ssh.open")]
+    SshOpen,
+    #[serde(rename = "ssh.write")]
+    SshWrite,
+    #[serde(rename = "ssh.resize")]
+    SshResize,
+    #[serde(rename = "ssh.close")]
+    SshClose,
+    #[serde(rename = "ssh.list")]
+    SshList,
+    #[serde(rename = "ssh.attach")]
+    SshAttach,
+    #[serde(rename = "ssh.monitor")]
+    SshMonitor,
+    #[serde(rename = "ssh.processes")]
+    SshProcesses,
+    #[serde(rename = "ssh.connections")]
+    SshConnections,
+    #[serde(rename = "ssh.killProcess")]
+    SshKillProcess,
+    #[serde(rename = "ssh.listPaths")]
+    SshListPaths,
+    #[serde(rename = "ssh.historyList")]
+    SshHistoryList,
+    #[serde(rename = "ssh.historyRecord")]
+    SshHistoryRecord,
+    #[serde(rename = "ssh.historyClear")]
+    SshHistoryClear,
+    #[serde(rename = "shell.open")]
+    ShellOpen,
+    #[serde(rename = "shell.write")]
+    ShellWrite,
+    #[serde(rename = "shell.resize")]
+    ShellResize,
+    #[serde(rename = "shell.close")]
+    ShellClose,
+    #[serde(rename = "shell.list")]
+    ShellList,
+    #[serde(rename = "shell.attach")]
+    ShellAttach,
+    #[serde(rename = "shell.rename")]
+    ShellRename,
+    #[serde(rename = "sftp.open")]
+    SftpOpen,
+    #[serde(rename = "sftp.sessions")]
+    SftpSessions,
+    #[serde(rename = "sftp.list")]
+    SftpList,
+    #[serde(rename = "sftp.realpath")]
+    SftpRealpath,
+    #[serde(rename = "sftp.read")]
+    SftpRead,
+    #[serde(rename = "sftp.write")]
+    SftpWrite,
+    #[serde(rename = "sftp.upload")]
+    SftpUpload,
+    #[serde(rename = "sftp.download")]
+    SftpDownload,
+    #[serde(rename = "sftp.packUpload")]
+    SftpPackUpload,
+    #[serde(rename = "sftp.packDownload")]
+    SftpPackDownload,
+    #[serde(rename = "sftp.delete")]
+    SftpDelete,
+    #[serde(rename = "sftp.close")]
+    SftpClose,
     #[serde(rename = "events.subscribe")]
     EventsSubscribe,
     #[serde(rename = "events.unsubscribe")]
@@ -75,7 +152,7 @@ pub enum RpcMethod {
 }
 
 impl RpcMethod {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 66] = [
         Self::SystemHello,
         Self::SystemPing,
         Self::SystemInfo,
@@ -101,6 +178,43 @@ impl RpcMethod {
         Self::RunsStop,
         Self::RunsRestart,
         Self::LogsTail,
+        Self::HostsList,
+        Self::HostsCreate,
+        Self::HostsUpdate,
+        Self::HostsDelete,
+        Self::SshOpen,
+        Self::SshWrite,
+        Self::SshResize,
+        Self::SshClose,
+        Self::SshList,
+        Self::SshAttach,
+        Self::SshMonitor,
+        Self::SshProcesses,
+        Self::SshConnections,
+        Self::SshKillProcess,
+        Self::SshListPaths,
+        Self::SshHistoryList,
+        Self::SshHistoryRecord,
+        Self::SshHistoryClear,
+        Self::ShellOpen,
+        Self::ShellWrite,
+        Self::ShellResize,
+        Self::ShellClose,
+        Self::ShellList,
+        Self::ShellAttach,
+        Self::ShellRename,
+        Self::SftpOpen,
+        Self::SftpSessions,
+        Self::SftpList,
+        Self::SftpRealpath,
+        Self::SftpRead,
+        Self::SftpWrite,
+        Self::SftpUpload,
+        Self::SftpDownload,
+        Self::SftpPackUpload,
+        Self::SftpPackDownload,
+        Self::SftpDelete,
+        Self::SftpClose,
         Self::EventsSubscribe,
         Self::EventsUnsubscribe,
         Self::SettingsGet,
@@ -135,6 +249,43 @@ impl RpcMethod {
             Self::RunsStop => "runs.stop",
             Self::RunsRestart => "runs.restart",
             Self::LogsTail => "logs.tail",
+            Self::HostsList => "hosts.list",
+            Self::HostsCreate => "hosts.create",
+            Self::HostsUpdate => "hosts.update",
+            Self::HostsDelete => "hosts.delete",
+            Self::SshOpen => "ssh.open",
+            Self::SshWrite => "ssh.write",
+            Self::SshResize => "ssh.resize",
+            Self::SshClose => "ssh.close",
+            Self::SshList => "ssh.list",
+            Self::SshAttach => "ssh.attach",
+            Self::SshMonitor => "ssh.monitor",
+            Self::SshProcesses => "ssh.processes",
+            Self::SshConnections => "ssh.connections",
+            Self::SshKillProcess => "ssh.killProcess",
+            Self::SshListPaths => "ssh.listPaths",
+            Self::SshHistoryList => "ssh.historyList",
+            Self::SshHistoryRecord => "ssh.historyRecord",
+            Self::SshHistoryClear => "ssh.historyClear",
+            Self::ShellOpen => "shell.open",
+            Self::ShellWrite => "shell.write",
+            Self::ShellResize => "shell.resize",
+            Self::ShellClose => "shell.close",
+            Self::ShellList => "shell.list",
+            Self::ShellAttach => "shell.attach",
+            Self::ShellRename => "shell.rename",
+            Self::SftpOpen => "sftp.open",
+            Self::SftpSessions => "sftp.sessions",
+            Self::SftpList => "sftp.list",
+            Self::SftpRealpath => "sftp.realpath",
+            Self::SftpRead => "sftp.read",
+            Self::SftpWrite => "sftp.write",
+            Self::SftpUpload => "sftp.upload",
+            Self::SftpDownload => "sftp.download",
+            Self::SftpPackUpload => "sftp.packUpload",
+            Self::SftpPackDownload => "sftp.packDownload",
+            Self::SftpDelete => "sftp.delete",
+            Self::SftpClose => "sftp.close",
             Self::EventsSubscribe => "events.subscribe",
             Self::EventsUnsubscribe => "events.unsubscribe",
             Self::SettingsGet => "settings.get",
@@ -482,4 +633,423 @@ pub struct SettingsResult {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSettingsParams {
     pub settings: Settings,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListHostsParams {
+    pub query: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListHostsResult {
+    pub items: Vec<Host>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateHostParams {
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_method: SshAuthMethod,
+    pub private_key_path: Option<String>,
+    pub group: String,
+    pub tags: Vec<String>,
+    /// Password or key passphrase, stored in the OS credential store and
+    /// never readable back through the protocol.
+    pub secret: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateHostParams {
+    pub host_id: HostId,
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_method: SshAuthMethod,
+    pub private_key_path: Option<String>,
+    pub group: String,
+    pub tags: Vec<String>,
+    /// `None` keeps the stored secret; `Some` replaces it.
+    pub secret: Option<String>,
+    /// Removes the stored secret. Wins over `secret`.
+    pub clear_secret: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostResult {
+    pub host: Host,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteHostParams {
+    pub host_id: HostId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenSshSessionParams {
+    pub host_id: HostId,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SshSessionResult {
+    pub session: SshSessionInfo,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteSshSessionParams {
+    pub session_id: SshSessionId,
+    pub data_base64: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizeSshSessionParams {
+    pub session_id: SshSessionId,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseSshSessionParams {
+    pub session_id: SshSessionId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSshSessionsResult {
+    pub items: Vec<SshSessionInfo>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachSshSessionParams {
+    pub session_id: SshSessionId,
+    /// Replay starts after this sequence number; `None` replays from the
+    /// oldest retained chunk.
+    pub after_seq: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachSshSessionResult {
+    pub session: SshSessionInfo,
+    pub chunks: Vec<SshDataChunk>,
+    /// Oldest sequence number still retained in the scrollback buffer.
+    pub first_available_seq: Option<u64>,
+    /// True when the reply was size-limited; call again with the last
+    /// returned sequence number to continue.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenShellSessionParams {
+    pub cols: u16,
+    pub rows: u16,
+    /// Working directory for the PTY process; `None` uses the user profile.
+    pub cwd: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellSessionResult {
+    pub session: ShellSessionInfo,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteShellSessionParams {
+    pub session_id: ShellSessionId,
+    pub data_base64: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizeShellSessionParams {
+    pub session_id: ShellSessionId,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseShellSessionParams {
+    pub session_id: ShellSessionId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListShellSessionsResult {
+    pub items: Vec<ShellSessionInfo>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachShellSessionParams {
+    pub session_id: ShellSessionId,
+    /// Replay starts after this sequence number; `None` replays from the
+    /// oldest retained chunk.
+    pub after_seq: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachShellSessionResult {
+    pub session: ShellSessionInfo,
+    pub chunks: Vec<ShellDataChunk>,
+    /// Oldest sequence number still retained in the scrollback buffer.
+    pub first_available_seq: Option<u64>,
+    /// True when the reply was size-limited; call again with the last
+    /// returned sequence number to continue.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameShellSessionParams {
+    pub session_id: ShellSessionId,
+    /// Display title for the tab. Trimmed; must be 1..=64 characters.
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenSftpSessionParams {
+    pub host_id: HostId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpSessionResult {
+    pub session: SftpSessionInfo,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSftpSessionsResult {
+    pub items: Vec<SftpSessionInfo>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSftpDirectoryParams {
+    pub session_id: SftpSessionId,
+    /// Absolute, `~`-prefixed or relative POSIX path; the daemon resolves it
+    /// before listing and echoes the canonical form back.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSftpDirectoryResult {
+    /// Canonical absolute path that was actually listed.
+    pub path: String,
+    pub entries: Vec<SftpEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RealpathSftpParams {
+    pub session_id: SftpSessionId,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RealpathSftpResult {
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadSftpFileParams {
+    pub session_id: SftpSessionId,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadSftpFileResult {
+    /// Raw file bytes; the edit size cap keeps this within the frame limit.
+    pub content_base64: String,
+    pub size: u64,
+    pub modified_at: Option<UtcTimestamp>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteSftpFileParams {
+    pub session_id: SftpSessionId,
+    pub path: String,
+    pub content_base64: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadSftpFileParams {
+    pub session_id: SftpSessionId,
+    /// Local file path in the daemon host's native form (Windows or POSIX).
+    pub local_path: String,
+    /// Remote POSIX path the file is written to.
+    pub remote_path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadSftpFileParams {
+    pub session_id: SftpSessionId,
+    /// Remote POSIX path of the file to fetch.
+    pub remote_path: String,
+    /// Local destination path in the daemon host's native form.
+    pub local_path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpTransferResult {
+    pub transfer: SftpTransfer,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSftpEntryParams {
+    pub session_id: SftpSessionId,
+    /// File or directory to remove; directories are removed recursively.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseSftpSessionParams {
+    pub session_id: SftpSessionId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GetHostMonitorParams {
+    pub session_id: SshSessionId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostMonitorResult {
+    pub snapshot: Option<HostMonitorSnapshot>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListHostProcessesParams {
+    pub session_id: SshSessionId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListHostProcessesResult {
+    pub items: Vec<HostProcess>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListHostConnectionsParams {
+    pub session_id: SshSessionId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListHostConnectionsResult {
+    pub items: Vec<HostConnection>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KillHostProcessParams {
+    pub session_id: SshSessionId,
+    pub pid: u32,
+    /// `TERM` or `KILL`. `None` sends `TERM`.
+    pub signal: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListHostPathsParams {
+    pub session_id: SshSessionId,
+    /// Absolute, `~`-prefixed or relative POSIX path.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListHostPathsResult {
+    pub path: String,
+    pub entries: Vec<RemotePathEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTerminalHistoryParams {
+    pub host_id: HostId,
+    pub kind: Option<TerminalHistoryKind>,
+    pub query: Option<String>,
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTerminalHistoryResult {
+    pub items: Vec<TerminalHistoryEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordTerminalHistoryParams {
+    pub host_id: HostId,
+    pub kind: TerminalHistoryKind,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalHistoryResult {
+    pub entry: TerminalHistoryEntry,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearTerminalHistoryParams {
+    pub host_id: HostId,
+    pub kind: Option<TerminalHistoryKind>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackUploadSftpParams {
+    pub session_id: SftpSessionId,
+    /// Local file or directory in the daemon host's native form.
+    pub local_path: String,
+    /// Remote directory the archive is extracted into.
+    pub remote_dir: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackDownloadSftpParams {
+    pub session_id: SftpSessionId,
+    /// Remote file or directory to archive.
+    pub remote_path: String,
+    /// Local directory the archive is extracted into.
+    pub local_dir: String,
 }

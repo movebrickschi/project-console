@@ -96,9 +96,14 @@ pub fn initialize<R: Runtime>(app: &AppHandle<R>) -> Result<(), ClientError> {
         None => warn!("daemon sidecar binary was not found; automatic launch is disabled"),
     }
 
-    // `setup` runs on the main thread, so the client is created inside the Tauri
-    // async runtime; its supervisor needs an ambient Tokio context.
-    let client = tauri::async_runtime::block_on(async { DaemonClient::spawn(config) });
+    // `setup` is synchronous on the UI thread. Enter the Tauri Tokio runtime so
+    // the supervisor task is spawned onto its worker pool, then drop the guard.
+    // `block_on(spawn)` is the wrong tool here: it only drives the spawn future
+    // itself and is easy to mistake for "the supervisor ran to completion".
+    let handle = tauri::async_runtime::handle();
+    let _runtime = handle.inner().enter();
+    let client = DaemonClient::spawn(config);
+    drop(_runtime);
     forward_events(app.clone(), &client);
     forward_status(app.clone(), &client);
     app.manage(DaemonClientManager::new(client));

@@ -70,6 +70,25 @@ export function formatCommandLine(program: string, args: readonly string[]): str
 }
 
 /**
+ * The line the operator typed, for shell mode.
+ *
+ * Unlike {@link formatCommandLine} this does not wrap a multi-word `program`
+ * (the whole script) in quotes — those quotes would then be saved as part of
+ * the script.
+ */
+export function formatShellCommandLine(program: string, args: readonly string[]): string {
+  if (args.length === 0) {
+    return program;
+  }
+  return [program, ...args].join(" ");
+}
+
+/** Whether a typed line uses operators that only a shell will honour. */
+export function looksLikeShellScript(line: string): boolean {
+  return /(?:^|\s)(?:&&|\|\||\||;|>>?|2>&1)(?:\s|$)/u.test(line);
+}
+
+/**
  * Whether the one-line view can represent this command without losing anything.
  *
  * A program-less command with arguments cannot: the first token is always read

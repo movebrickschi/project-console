@@ -41,9 +41,16 @@ pub fn export_types(output_directory: impl AsRef<Path>) -> Result<(), BindingExp
         .with_large_int("number");
 
     export_all_types!(&config;
-        ProjectId, CommandId, RunId, SessionId, SubscriptionId, UtcTimestamp,
+        ProjectId, CommandId, RunId, SessionId, SubscriptionId, HostId, SshSessionId,
+        ShellSessionId, UtcTimestamp,
         GitInfo, Project, ProjectArchiveFilter, ProjectSort, ExecutionMode, RestartPolicy,
         Command, RunState, Run, LogStream, LogEntry, LogBatch, LogGap, EventTopic,
+        SshAuthMethod, Host, SshSessionState, SshSessionInfo, SshDataChunk, SshGap,
+        ShellSessionInfo, ShellDataChunk, ShellGap,
+        SftpSessionId, SftpTransferId, SftpSessionInfo, SftpEntry, SftpTransferKind,
+        SftpTransferState, SftpTransfer,
+        HostDisk, HostCpuCore, HostNic, HostProcess, HostConnection, HostMonitorSnapshot, RemotePathEntry,
+        TerminalHistoryKind, TerminalHistoryEntry,
         DaemonHealthState, DaemonHealth, DomainEvent, EventNotification, ThemePreference,
         LogRetentionSettings, Settings, DaemonInfo, ConnectionState, ConnectionStatus,
         RequestId, ErrorCode, RpcError, JsonRpcRequest<EmptyParams>,
@@ -59,6 +66,23 @@ pub fn export_types(output_directory: impl AsRef<Path>) -> Result<(), BindingExp
         ListRunsParams, ListRunsResult, GetRunParams, RunResult, StartRunParams, StopRunParams,
         RestartRunParams, TailLogsParams, TailLogsResult, SubscribeParams, SubscribeResult,
         UnsubscribeParams, SettingsResult, UpdateSettingsParams,
+        ListHostsParams, ListHostsResult, CreateHostParams, UpdateHostParams, HostResult,
+        DeleteHostParams, OpenSshSessionParams, SshSessionResult, WriteSshSessionParams,
+        ResizeSshSessionParams, CloseSshSessionParams, ListSshSessionsResult,
+        AttachSshSessionParams, AttachSshSessionResult,
+        GetHostMonitorParams, HostMonitorResult, ListHostProcessesParams, ListHostProcessesResult,
+        ListHostConnectionsParams, ListHostConnectionsResult, KillHostProcessParams,
+        ListHostPathsParams, ListHostPathsResult, ListTerminalHistoryParams,
+        ListTerminalHistoryResult, RecordTerminalHistoryParams, TerminalHistoryResult,
+        ClearTerminalHistoryParams,
+        OpenShellSessionParams, ShellSessionResult, WriteShellSessionParams,
+        ResizeShellSessionParams, CloseShellSessionParams, ListShellSessionsResult,
+        AttachShellSessionParams, AttachShellSessionResult, RenameShellSessionParams,
+        OpenSftpSessionParams, SftpSessionResult, ListSftpSessionsResult,
+        ListSftpDirectoryParams, ListSftpDirectoryResult, RealpathSftpParams, RealpathSftpResult,
+        ReadSftpFileParams, ReadSftpFileResult, WriteSftpFileParams, UploadSftpFileParams,
+        DownloadSftpFileParams, SftpTransferResult, PackUploadSftpParams, PackDownloadSftpParams,
+        DeleteSftpEntryParams, CloseSftpSessionParams,
     );
 
     write_barrel(output_directory)?;

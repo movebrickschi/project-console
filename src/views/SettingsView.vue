@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+
 import { api } from "../api/client";
 import { toDaemonError, type DaemonError } from "../api/errors";
 import type { DaemonInfo, Settings, ThemePreference } from "../api/generated";
@@ -36,6 +38,8 @@ const maxFileMib = ref(8);
 const maxTotalMib = ref(512);
 const maxFilesPerCommand = ref(64);
 const maxRunsPerCommand = ref(200);
+const terminalBackgroundPath = ref<string | null>(null);
+const terminalBackgroundOpacity = ref(22);
 
 const info = ref<DaemonInfo | null>(null);
 const infoError = ref<DaemonError | null>(null);
@@ -59,6 +63,8 @@ function apply(next: Settings): void {
   maxTotalMib.value = Math.max(1, Math.round(next.logRetention.maxTotalBytes / MIB));
   maxFilesPerCommand.value = next.logRetention.maxFilesPerCommand;
   maxRunsPerCommand.value = next.maxRunsPerCommand;
+  terminalBackgroundPath.value = next.terminalBackgroundPath;
+  terminalBackgroundOpacity.value = next.terminalBackgroundOpacity;
 }
 
 const errors = computed(() => {
@@ -95,6 +101,13 @@ const errors = computed(() => {
   ) {
     found["maxRunsPerCommand"] = `需在 1 到 ${MAX_RUNS_PER_COMMAND} 之间`;
   }
+  if (
+    !Number.isInteger(terminalBackgroundOpacity.value) ||
+    terminalBackgroundOpacity.value < 0 ||
+    terminalBackgroundOpacity.value > 100
+  ) {
+    found["terminalBackgroundOpacity"] = "需在 0 到 100 之间";
+  }
   return found;
 });
 
@@ -129,6 +142,16 @@ async function loadInfo(): Promise<void> {
   }
 }
 
+async function pickBackground(): Promise<void> {
+  const selected = await openFileDialog({
+    title: "选择终端背景图片",
+    filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }],
+  });
+  if (typeof selected === "string" && selected !== "") {
+    terminalBackgroundPath.value = selected;
+  }
+}
+
 async function save(): Promise<void> {
   if (!isValid.value) {
     return;
@@ -140,6 +163,8 @@ async function save(): Promise<void> {
       defaultStopTimeoutMs: defaultStopTimeoutMs.value,
       launchDaemonAtLogin: launchDaemonAtLogin.value,
       maxRunsPerCommand: maxRunsPerCommand.value,
+      terminalBackgroundPath: terminalBackgroundPath.value,
+      terminalBackgroundOpacity: terminalBackgroundOpacity.value,
       logRetention: {
         maxFileBytes: maxFileMib.value * MIB,
         maxTotalBytes: maxTotalMib.value * MIB,
@@ -285,6 +310,40 @@ onMounted(async () => {
           <p class="field-hint">
             注册的是控制台本身，它启动后会自己拉起守护进程，因此登录时不会多出一个控制台窗口。
           </p>
+        </div>
+
+        <div class="field">
+          <span class="field-label">终端背景图</span>
+          <div class="background-row">
+            <p class="mono path-preview">{{ terminalBackgroundPath ?? "未设置" }}</p>
+            <button type="button" class="button" @click="pickBackground">选择图片</button>
+            <button
+              type="button"
+              class="button"
+              :disabled="terminalBackgroundPath === null"
+              @click="terminalBackgroundPath = null"
+            >
+              清除
+            </button>
+          </div>
+          <p class="field-hint">本机图片，用作 SSH 终端衬底。不经过云端。</p>
+        </div>
+
+        <div class="field">
+          <label for="setting-bg-opacity">背景图可见度（%）</label>
+          <input
+            id="setting-bg-opacity"
+            v-model.number="terminalBackgroundOpacity"
+            class="input"
+            type="number"
+            min="0"
+            max="100"
+            :aria-invalid="errorFor('terminalBackgroundOpacity') !== null"
+          />
+          <p v-if="errorFor('terminalBackgroundOpacity')" class="field-error">
+            {{ errorFor("terminalBackgroundOpacity") }}
+          </p>
+          <p v-else class="field-hint">数值越大，图片越清楚、终端底色越淡。</p>
         </div>
       </div>
 
@@ -491,6 +550,23 @@ onMounted(async () => {
   padding: var(--space-3) var(--space-4);
 }
 
+.background-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.path-preview {
+  flex: 1;
+  min-width: 120px;
+  margin: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .rows {
   display: grid;
   grid-template-columns: 140px minmax(0, 1fr);
@@ -517,8 +593,7 @@ onMounted(async () => {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--line-soft);
+  padding: var(--space-3) var(--space-4) var(--space-4);
 }
 
 .diagnostics {

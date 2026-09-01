@@ -92,9 +92,9 @@ function onKeydown(event: KeyboardEvent): void {
   gap: var(--space-1);
   min-height: 32px;
   padding: 4px var(--space-2);
-  border: 1px solid var(--line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: var(--surface-raised);
+  background: var(--surface-control);
 }
 
 .tags--invalid {

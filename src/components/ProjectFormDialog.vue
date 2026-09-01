@@ -221,7 +221,7 @@ async function submit(): Promise<void> {
   display: grid;
   place-items: center;
   padding: var(--space-4);
-  background: rgba(9, 13, 20, 0.45);
+  background: var(--overlay);
 }
 
 .dialog {

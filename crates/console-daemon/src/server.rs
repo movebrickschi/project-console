@@ -27,7 +27,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, info_span, warn};
+use tracing::{Instrument, debug, info, info_span, warn};
 use uuid::Uuid;
 
 use crate::diagnostics::{HEARTBEAT_INTERVAL, SessionRecord};
@@ -37,11 +37,14 @@ use crate::logs::{LogManager, default_retention};
 use crate::process::ProcessManager;
 use crate::rpc;
 use crate::runtime_file::RuntimeFileGuard;
-use crate::services::{CommandService, ProjectService, mutation_lock};
+use crate::services::{CommandService, HostService, ProjectService, mutation_lock};
 use crate::session::{self, ClientSession, OUTBOUND_CAPACITY, Outbound};
+use crate::shell::ShellSessionManager;
+use crate::ssh::{HostSecretStore, SftpSessionManager, SshSessionManager};
 use crate::{
-    AppPaths, CommandRepository, DaemonError, DaemonResult, ProjectRepository, RunRepository,
-    SettingsRepository, Storage, framing, transport,
+    AppPaths, CommandRepository, DaemonError, DaemonResult, HostRepository, ProjectRepository,
+    RunRepository, SettingsRepository, SshKnownHostRepository, Storage, TerminalHistoryRepository,
+    framing, transport,
 };
 
 const RUNTIME_SCHEMA_VERSION: u32 = 1;
@@ -60,6 +63,10 @@ struct ServerState {
     commands: CommandService,
     runs: ProcessManager,
     logs: LogManager,
+    hosts: HostService,
+    ssh: SshSessionManager,
+    shell: ShellSessionManager,
+    sftp: SftpSessionManager,
     settings: SettingsRepository,
     events: DomainEventBus,
     base_info: DaemonInfo,
@@ -148,6 +155,25 @@ impl RunningDaemon {
             events.clone(),
             mutations.clone(),
         );
+        let host_repository = HostRepository::new(storage.clone());
+        let known_host_repository = SshKnownHostRepository::new(storage.clone());
+        let secrets = HostSecretStore::new();
+        let hosts = HostService::new(host_repository.clone(), secrets.clone(), mutations.clone());
+        let history_repository = TerminalHistoryRepository::new(storage.clone());
+        let ssh = SshSessionManager::new(
+            host_repository.clone(),
+            known_host_repository.clone(),
+            secrets.clone(),
+            history_repository,
+            events.clone(),
+        );
+        let shell = ShellSessionManager::new(events.clone());
+        let sftp = SftpSessionManager::new(
+            host_repository,
+            known_host_repository,
+            secrets,
+            events.clone(),
+        );
         let event_bus = events.clone();
         let runs = ProcessManager::new(
             run_repository,
@@ -200,6 +226,10 @@ impl RunningDaemon {
             commands,
             runs,
             logs,
+            hosts,
+            ssh,
+            shell,
+            sftp,
             settings: settings_repository,
             events: event_bus,
             base_info: DaemonInfo {
@@ -400,9 +430,10 @@ async fn serve(
             let connection_id = state.next_connection_id.fetch_add(1, Ordering::Relaxed);
             let connection_state = Arc::clone(&state);
             connections.spawn(async move {
-                let span = info_span!("ipc_connection", connection_id);
-                let _entered = span.enter();
-                if let Err(error) = handle_connection(stream, connection_state).await {
+                if let Err(error) = handle_connection(stream, connection_state)
+                    .instrument(info_span!("ipc_connection", connection_id))
+                    .await
+                {
                     debug!(%error, "client session ended with an error");
                 }
             });
@@ -454,6 +485,9 @@ async fn serve(
         .runs
         .shutdown(state.shutdown_force.load(Ordering::Acquire))
         .await;
+    state.ssh.shutdown().await;
+    state.shell.shutdown().await;
+    state.sftp.shutdown().await;
     state.logs.shutdown().await;
     transport::cleanup_endpoint(&endpoint);
     heartbeat.abort();
@@ -713,6 +747,33 @@ async fn dispatch_frame(
                         RpcMethod::RunsStop,
                         RpcMethod::RunsRestart,
                         RpcMethod::LogsTail,
+                        RpcMethod::HostsList,
+                        RpcMethod::HostsCreate,
+                        RpcMethod::HostsUpdate,
+                        RpcMethod::HostsDelete,
+                        RpcMethod::SshOpen,
+                        RpcMethod::SshWrite,
+                        RpcMethod::SshResize,
+                        RpcMethod::SshClose,
+                        RpcMethod::SshList,
+                        RpcMethod::SshAttach,
+                        RpcMethod::ShellOpen,
+                        RpcMethod::ShellWrite,
+                        RpcMethod::ShellResize,
+                        RpcMethod::ShellClose,
+                        RpcMethod::ShellList,
+                        RpcMethod::ShellAttach,
+                        RpcMethod::ShellRename,
+                        RpcMethod::SftpOpen,
+                        RpcMethod::SftpSessions,
+                        RpcMethod::SftpList,
+                        RpcMethod::SftpRealpath,
+                        RpcMethod::SftpRead,
+                        RpcMethod::SftpWrite,
+                        RpcMethod::SftpUpload,
+                        RpcMethod::SftpDownload,
+                        RpcMethod::SftpDelete,
+                        RpcMethod::SftpClose,
                         RpcMethod::EventsSubscribe,
                         RpcMethod::EventsUnsubscribe,
                         RpcMethod::SettingsGet,
@@ -796,6 +857,63 @@ async fn dispatch_frame(
         }
         RpcMethod::LogsTail => {
             match rpc::logs::dispatch(method, request.params, &state.runs, &state.logs).await {
+                Ok(result) => success(id, result),
+                Err(error) => failure(Some(id), error),
+            }
+        }
+        method @ (RpcMethod::HostsList
+        | RpcMethod::HostsCreate
+        | RpcMethod::HostsUpdate
+        | RpcMethod::HostsDelete) => {
+            match rpc::hosts::dispatch(method, request.params, &state.hosts).await {
+                Ok(result) => success(id, result),
+                Err(error) => failure(Some(id), error),
+            }
+        }
+        method @ (RpcMethod::SshOpen
+        | RpcMethod::SshWrite
+        | RpcMethod::SshResize
+        | RpcMethod::SshClose
+        | RpcMethod::SshList
+        | RpcMethod::SshAttach
+        | RpcMethod::SshMonitor
+        | RpcMethod::SshProcesses
+        | RpcMethod::SshConnections
+        | RpcMethod::SshKillProcess
+        | RpcMethod::SshListPaths
+        | RpcMethod::SshHistoryList
+        | RpcMethod::SshHistoryRecord
+        | RpcMethod::SshHistoryClear) => {
+            match rpc::ssh::dispatch(method, request.params, &state.ssh).await {
+                Ok(result) => success(id, result),
+                Err(error) => failure(Some(id), error),
+            }
+        }
+        method @ (RpcMethod::ShellOpen
+        | RpcMethod::ShellWrite
+        | RpcMethod::ShellResize
+        | RpcMethod::ShellClose
+        | RpcMethod::ShellList
+        | RpcMethod::ShellAttach
+        | RpcMethod::ShellRename) => {
+            match rpc::shell::dispatch(method, request.params, &state.shell).await {
+                Ok(result) => success(id, result),
+                Err(error) => failure(Some(id), error),
+            }
+        }
+        method @ (RpcMethod::SftpOpen
+        | RpcMethod::SftpSessions
+        | RpcMethod::SftpList
+        | RpcMethod::SftpRealpath
+        | RpcMethod::SftpRead
+        | RpcMethod::SftpWrite
+        | RpcMethod::SftpUpload
+        | RpcMethod::SftpDownload
+        | RpcMethod::SftpPackUpload
+        | RpcMethod::SftpPackDownload
+        | RpcMethod::SftpDelete
+        | RpcMethod::SftpClose) => {
+            match rpc::sftp::dispatch(method, request.params, &state.sftp).await {
                 Ok(result) => success(id, result),
                 Err(error) => failure(Some(id), error),
             }

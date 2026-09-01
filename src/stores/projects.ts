@@ -231,10 +231,11 @@ export const useProjectsStore = defineStore("projects", () => {
 
   watch(
     () => connection.sessionEpoch,
-    () => {
-      if (loaded.value) {
-        void refresh();
+    (epoch) => {
+      if (epoch === 0) {
+        return;
       }
+      void refresh();
     },
   );
 

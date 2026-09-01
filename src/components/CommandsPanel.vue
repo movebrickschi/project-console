@@ -162,7 +162,12 @@ async function startAll(): Promise<void> {
   }
   bulk.value = "start";
   try {
-    await sweep(targets, (command) => runs.start(command.id), "启动");
+    runs.beginOutcomeBatch();
+    try {
+      await sweep(targets, (command) => runs.start(command.id), "启动");
+    } finally {
+      runs.sealOutcomeBatch();
+    }
   } finally {
     bulk.value = null;
   }

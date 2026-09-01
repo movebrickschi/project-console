@@ -7,8 +7,8 @@
     ui-monospace, SFMono-Regular, "Cascadia Mono", "JetBrains Mono", Consolas,
     "Liberation Mono", monospace;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
   --radius-lg: 16px;
   --radius-pill: 999px;
 
@@ -34,21 +34,24 @@
 
   --transition: var(--duration-1) var(--ease-out);
 
-  /* Light theme */
-  --surface-app: #eef1f6;
+  /* Surfaces stack by tone. Modules are planes (fill + hairline in the
+     shadow), not outlined boxes. `--line-*` is for list rows and focus. */
+  --surface-app: #f3f5f9;
   --surface-raised: #ffffff;
-  --surface-sunken: #e5e9f0;
+  --surface-sunken: #e8ecf3;
+  --surface-control: #eef1f6;
   --surface-hover: rgba(23, 32, 51, 0.05);
   --surface-active: rgba(23, 32, 51, 0.09);
   --surface-code: #f6f7fa;
+  --overlay: rgba(15, 23, 42, 0.4);
 
   --text-strong: #131b2b;
   --text-default: #1f2937;
   --text-muted: #5b6577;
   --text-inverse: #f8fafc;
 
-  --line-soft: rgba(19, 27, 43, 0.1);
-  --line-strong: rgba(19, 27, 43, 0.2);
+  --line-soft: rgba(19, 27, 43, 0.06);
+  --line-strong: rgba(19, 27, 43, 0.12);
   --focus-ring: #2563eb;
 
   --accent: #d9482a;
@@ -69,9 +72,9 @@
   --state-info: #1d4ed8;
   --state-info-soft: #dee6fd;
 
-  --shadow-sm: 0 1px 2px rgba(19, 27, 43, 0.08);
-  --shadow-md: 0 10px 24px rgba(19, 27, 43, 0.1);
-  --shadow-lg: 0 24px 60px rgba(19, 27, 43, 0.16);
+  --shadow-sm: 0 1px 2px rgba(19, 27, 43, 0.05), 0 0 0 1px rgba(19, 27, 43, 0.04);
+  --shadow-md: 0 10px 28px rgba(19, 27, 43, 0.1), 0 0 0 1px rgba(19, 27, 43, 0.05);
+  --shadow-lg: 0 24px 60px rgba(19, 27, 43, 0.16), 0 0 0 1px rgba(19, 27, 43, 0.06);
 
   /* stderr is a stream, not a severity: build tools report their whole
      progress on it, so it is toned rather than coloured like an error. Real
@@ -82,20 +85,22 @@
 }
 
 :root[data-theme="dark"] {
-  --surface-app: #0d121b;
-  --surface-raised: #161d29;
-  --surface-sunken: #111823;
-  --surface-hover: rgba(255, 255, 255, 0.06);
-  --surface-active: rgba(255, 255, 255, 0.11);
-  --surface-code: #0f151f;
+  --surface-app: #0b0f16;
+  --surface-raised: #141b25;
+  --surface-sunken: #080c12;
+  --surface-control: rgba(255, 255, 255, 0.05);
+  --surface-hover: rgba(255, 255, 255, 0.05);
+  --surface-active: rgba(255, 255, 255, 0.09);
+  --surface-code: #0a0e14;
+  --overlay: rgba(2, 6, 12, 0.62);
 
   --text-strong: #f4f7fb;
-  --text-default: #e2e8f1;
-  --text-muted: #9aa5b8;
-  --text-inverse: #0d121b;
+  --text-default: #dce3ee;
+  --text-muted: #8b95a8;
+  --text-inverse: #0b0f16;
 
-  --line-soft: rgba(255, 255, 255, 0.1);
-  --line-strong: rgba(255, 255, 255, 0.22);
+  --line-soft: rgba(255, 255, 255, 0.055);
+  --line-strong: rgba(255, 255, 255, 0.11);
   --focus-ring: #7ea6ff;
 
   --accent: #ff7a5c;
@@ -116,9 +121,9 @@
   --state-info: #86aaff;
   --state-info-soft: rgba(134, 170, 255, 0.16);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 10px 24px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.07);
 
   --stream-stdout: #e2e8f1;
   --stream-stderr: #c3ccda;

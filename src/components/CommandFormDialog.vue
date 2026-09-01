@@ -12,7 +12,13 @@ import type {
   RestartPolicy,
 } from "../api/generated";
 import { useCommandsStore } from "../stores/commands";
-import { formatCommandLine, isExactlyOneLine, parseCommandLine } from "../utils/commandLine";
+import {
+  formatCommandLine,
+  formatShellCommandLine,
+  isExactlyOneLine,
+  looksLikeShellScript,
+  parseCommandLine,
+} from "../utils/commandLine";
 import ArgsEditor from "./ArgsEditor.vue";
 import EnvEditor from "./EnvEditor.vue";
 import type { EnvEntry } from "./types";
@@ -66,7 +72,7 @@ const EXECUTION_MODES: { value: ExecutionMode; label: string; hint: string }[] =
   {
     value: "shell",
     label: "通过 shell 执行",
-    hint: "整行交给系统 shell 解释，管道、&& 与重定向才会生效。请只在信任该命令时使用。",
+    hint: "整行作为脚本交给系统 shell。管道、&& 与重定向按你写的生效。请只在信任该命令时使用。",
   },
 ];
 
@@ -114,7 +120,17 @@ const effective = computed(() => ({
 }));
 
 const commandLineIsExact = computed(() =>
-  isExactlyOneLine(effective.value.program, effective.value.args),
+  executionMode.value === "shell"
+    ? true
+    : isExactlyOneLine(effective.value.program, effective.value.args),
+);
+
+const shellScriptPreview = computed(() =>
+  formatShellCommandLine(effective.value.program, effective.value.args),
+);
+
+const needsShellMode = computed(
+  () => executionMode.value === "direct" && looksLikeShellScript(commandLine.value),
 );
 
 const quickFills = computed<QuickFill[]>(() => {
@@ -140,15 +156,40 @@ const quickFills = computed<QuickFill[]>(() => {
 
 function applyCommandLine(value: string): void {
   commandLine.value = value;
+  if (executionMode.value === "shell") {
+    // Shell mode's one-line field is the script. Splitting it would turn
+    // `&&` into a quoted argument and hand it to the first program.
+    program.value = value;
+    args.value = [];
+    return;
+  }
   const parsed = parseCommandLine(value);
   program.value = parsed.program;
   args.value = parsed.args;
 }
 
 function syncCommandLine(): void {
-  if (!commandLineFocused.value) {
-    commandLine.value = formatCommandLine(effective.value.program, effective.value.args);
+  if (commandLineFocused.value) {
+    return;
   }
+  commandLine.value =
+    executionMode.value === "shell"
+      ? formatShellCommandLine(effective.value.program, effective.value.args)
+      : formatCommandLine(effective.value.program, effective.value.args);
+}
+
+function onExecutionModeChange(): void {
+  if (executionMode.value === "shell") {
+    const line =
+      args.value.filter((argument) => argument !== "").length === 0
+        ? program.value
+        : formatCommandLine(effective.value.program, effective.value.args);
+    program.value = line;
+    args.value = [];
+    commandLine.value = line;
+    return;
+  }
+  applyCommandLine(commandLine.value);
 }
 
 watch([program, args], syncCommandLine, { deep: true });
@@ -255,7 +296,7 @@ function reset(): void {
   touched.value = false;
   failure.value = null;
   commandLineFocused.value = false;
-  commandLine.value = formatCommandLine(effective.value.program, effective.value.args);
+  syncCommandLine();
   // A command the one-line view cannot carry has to open on the editor that can.
   advancedOpen.value = !commandLineIsExact.value;
   void loadDetected();
@@ -379,7 +420,7 @@ async function submit(): Promise<void> {
             class="input mono"
             type="text"
             spellcheck="false"
-            placeholder="pnpm run dev"
+            :placeholder="executionMode === 'shell' ? 'npm install && npm run dev:sit' : 'pnpm run dev'"
             :value="commandLine"
             :aria-invalid="errorFor('program') !== null"
             @input="applyCommandLine(($event.target as HTMLInputElement).value)"
@@ -392,6 +433,13 @@ async function submit(): Promise<void> {
           <p v-if="errorFor('program')" id="command-program-error" class="field-error">
             {{ errorFor("program") }}
           </p>
+          <p v-else-if="needsShellMode" class="field-error">
+            检测到 <code>&&</code> 或管道。直接执行会把它们当成参数交给第一个程序，不会串行。请改成「通过
+            shell 执行」。
+          </p>
+          <p v-else-if="executionMode === 'shell'" class="field-hint">
+            整行作为脚本交给系统 shell，<code>&&</code>、管道和重定向按你写的生效。
+          </p>
           <p v-else class="field-hint">
             整行写下来就行，会自动拆成程序和参数。带空格的部分用引号括起来，例如
             <code>node "my script.js"</code>。Windows 上 <code>pnpm</code>、<code>npm</code>
@@ -403,6 +451,9 @@ async function submit(): Promise<void> {
           <span class="field-label">将执行</span>
           <div class="preview mono">
             <span v-if="effective.program === ''" class="preview__empty">还没填命令</span>
+            <span v-else-if="executionMode === 'shell'" class="preview__script">{{
+              shellScriptPreview
+            }}</span>
             <template v-else>
               <span class="preview__program">{{ effective.program }}</span>
               <span v-for="(argument, index) in effective.args" :key="index" class="preview__arg">
@@ -478,7 +529,12 @@ async function submit(): Promise<void> {
         <div class="grid">
           <div class="field">
             <label for="command-mode">执行方式</label>
-            <select id="command-mode" v-model="executionMode" class="select">
+            <select
+              id="command-mode"
+              v-model="executionMode"
+              class="select"
+              @change="onExecutionModeChange"
+            >
               <option v-for="mode in EXECUTION_MODES" :key="mode.value" :value="mode.value">
                 {{ mode.label }}
               </option>
@@ -550,7 +606,7 @@ async function submit(): Promise<void> {
   display: grid;
   place-items: center;
   padding: var(--space-4);
-  background: rgba(9, 13, 20, 0.45);
+  background: var(--overlay);
 }
 
 .dialog {
@@ -580,9 +636,9 @@ async function submit(): Promise<void> {
   align-items: baseline;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--line-soft);
+  border: 1px solid transparent;
   border-radius: var(--radius-pill);
-  background: var(--surface-sunken);
+  background: var(--surface-control);
   color: var(--text-default);
   font: inherit;
   cursor: pointer;
@@ -590,7 +646,6 @@ async function submit(): Promise<void> {
 }
 
 .chip:hover {
-  border-color: var(--line-strong);
   background: var(--surface-hover);
 }
 
@@ -611,9 +666,9 @@ async function submit(): Promise<void> {
   gap: var(--space-2);
   min-height: 38px;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--line-soft);
+  border: none;
   border-radius: var(--radius-md);
-  background: var(--surface-code);
+  background: var(--surface-control);
   font-size: 0.875rem;
 }
 
@@ -626,19 +681,28 @@ async function submit(): Promise<void> {
   color: var(--text-strong);
 }
 
+.preview__script {
+  font-weight: 600;
+  color: var(--text-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Each argument is boxed so it is obvious where the daemon draws the lines. */
 .preview__arg {
   padding: 0 var(--space-2);
-  border: 1px solid var(--line-soft);
+  border: none;
   border-radius: var(--radius-sm);
   background: var(--surface-raised);
+  box-shadow: var(--shadow-sm);
   color: var(--text-default);
 }
 
 .advanced {
-  border: 1px solid var(--line-soft);
+  border: none;
   border-radius: var(--radius-md);
   padding: var(--space-2) var(--space-3);
+  background: var(--surface-control);
 }
 
 .advanced summary {

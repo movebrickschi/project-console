@@ -20,12 +20,20 @@ export default defineConfig({
         replacement: fileURLToPath(new URL("./src/test/tauri-event.ts", import.meta.url)),
       },
       {
+        find: "@tauri-apps/api/window",
+        replacement: fileURLToPath(new URL("./src/test/tauri-window.ts", import.meta.url)),
+      },
+      {
         find: "@tauri-apps/plugin-dialog",
         replacement: fileURLToPath(new URL("./src/test/tauri-dialog.ts", import.meta.url)),
       },
       {
         find: "@tauri-apps/plugin-opener",
         replacement: fileURLToPath(new URL("./src/test/tauri-opener.ts", import.meta.url)),
+      },
+      {
+        find: "@tauri-apps/plugin-notification",
+        replacement: fileURLToPath(new URL("./src/test/tauri-notification.ts", import.meta.url)),
       },
     ],
   },

@@ -1,6 +1,8 @@
 //! Typed repositories over the storage worker.
 
 mod command;
+mod history;
+mod host;
 mod project;
 mod run;
 mod settings;
@@ -10,6 +12,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use super::{StorageError, StorageResult};
 
 pub use command::{CommandDeleteOutcome, CommandRepository};
+pub use history::TerminalHistoryRepository;
+pub use host::{HostRepository, KnownHostKey, SshKnownHostRepository};
 pub use project::ProjectRepository;
 pub use run::RunRepository;
 pub use settings::SettingsRepository;

@@ -10,4 +10,14 @@ export type Settings = { theme: ThemePreference, logRetention: LogRetentionSetti
  * Finished runs kept per command; settings saved before this field
  * existed fall back to the default instead of failing to decode.
  */
-maxRunsPerCommand: number, defaultStopTimeoutMs: number, launchDaemonAtLogin: boolean, };
+maxRunsPerCommand: number, defaultStopTimeoutMs: number, launchDaemonAtLogin: boolean, 
+/**
+ * Local image used as the SSH terminal backdrop. `None` keeps the
+ * theme background. Older saved settings decode as `None`.
+ */
+terminalBackgroundPath: string | null, 
+/**
+ * 0–100 overlay strength of the backdrop image. Older saved settings
+ * decode as the built-in default rather than failing.
+ */
+terminalBackgroundOpacity: number, };

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { formatCommandLine, isExactlyOneLine, parseCommandLine } from "./commandLine";
+import {
+  formatCommandLine,
+  formatShellCommandLine,
+  isExactlyOneLine,
+  looksLikeShellScript,
+  parseCommandLine,
+} from "./commandLine";
 
 describe("parseCommandLine", () => {
   it("splits the lines people actually paste", () => {
@@ -62,6 +68,29 @@ describe("formatCommandLine", () => {
   it("reaches for the quote character the value does not already contain", () => {
     expect(formatCommandLine("echo", ['say "hi"'])).toBe(`echo 'say "hi"'`);
     expect(formatCommandLine("echo", ["it's here"])).toBe(`echo "it's here"`);
+  });
+});
+
+describe("formatShellCommandLine", () => {
+  it("keeps a whole script as typed when there are no extra args", () => {
+    expect(formatShellCommandLine("npm install && npm run dev:sit", [])).toBe(
+      "npm install && npm run dev:sit",
+    );
+  });
+
+  it("rejoins a form-split line without quoting operators", () => {
+    expect(formatShellCommandLine("npm", ["install", "&&", "npm", "run", "dev:sit"])).toBe(
+      "npm install && npm run dev:sit",
+    );
+  });
+});
+
+describe("looksLikeShellScript", () => {
+  it("spots the operators that only a shell will honour", () => {
+    expect(looksLikeShellScript("npm install && npm run dev:sit")).toBe(true);
+    expect(looksLikeShellScript("cargo test | rg fail")).toBe(true);
+    expect(looksLikeShellScript("npm run dev:sit")).toBe(false);
+    expect(looksLikeShellScript("echo a&b")).toBe(false);
   });
 });
 

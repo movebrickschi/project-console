@@ -39,6 +39,8 @@ pub(crate) fn default_settings() -> Settings {
         max_runs_per_command: console_proto::DEFAULT_MAX_RUNS_PER_COMMAND,
         default_stop_timeout_ms: 10_000,
         launch_daemon_at_login: false,
+        terminal_background_path: None,
+        terminal_background_opacity: console_proto::DEFAULT_TERMINAL_BACKGROUND_OPACITY,
     }
 }
 
@@ -111,6 +113,20 @@ fn validate(settings: Settings) -> Result<Settings, RpcError> {
         return Err(validation(
             "maxRunsPerCommand",
             format!("must be between 1 and {MAX_RUNS_PER_COMMAND_LIMIT}"),
+        ));
+    }
+    if settings.terminal_background_opacity > 100 {
+        return Err(validation(
+            "terminalBackgroundOpacity",
+            "must be between 0 and 100".to_owned(),
+        ));
+    }
+    if let Some(path) = &settings.terminal_background_path
+        && path.chars().count() > 4_096
+    {
+        return Err(validation(
+            "terminalBackgroundPath",
+            "must be at most 4096 characters".to_owned(),
         ));
     }
     Ok(settings)

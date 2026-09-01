@@ -15,8 +15,8 @@ use std::{
 
 use console_proto::{
     DomainEvent, EVENT_NOTIFICATION_METHOD, EventNotification, EventTopic, JsonRpcNotification,
-    JsonRpcResponse, LogBatch, LogEntry, LogGap, MAX_LOG_BATCH_ENTRIES, RunId, SubscribeParams,
-    SubscriptionId,
+    JsonRpcResponse, LogBatch, LogEntry, LogGap, MAX_LOG_BATCH_ENTRIES, RunId, SshDataChunk,
+    SshGap, SshSessionId, SubscribeParams, SubscriptionId,
 };
 use serde_json::Value;
 use tokio::{
@@ -77,6 +77,7 @@ pub(crate) struct Subscription {
     topics: Vec<EventTopic>,
     run_ids: Vec<RunId>,
     delivered: HashMap<RunId, u64>,
+    ssh_delivered: HashMap<SshSessionId, u64>,
     dropped: u64,
 }
 
@@ -157,6 +158,34 @@ impl Subscription {
         };
         if self.push(DomainEvent::LogAppended { batch }, outbound) {
             self.delivered.insert(run_id, last);
+        } else {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    /// Delivers one terminal chunk, reporting sequence discontinuities the
+    /// same way log batches do so the client knows to re-attach.
+    fn send_ssh_chunk(&mut self, chunk: SshDataChunk, outbound: &mpsc::Sender<Outbound>) {
+        let session_id = chunk.session_id.clone();
+        let seq = chunk.seq;
+        if let Some(previous) = self.ssh_delivered.get(&session_id).copied()
+            && seq > previous.saturating_add(1)
+        {
+            // A dropped gap report stays recoverable: the client also sees
+            // the sequence jump on the chunk that follows.
+            let _ = self.push(
+                DomainEvent::SshGap {
+                    gap: SshGap {
+                        session_id: session_id.clone(),
+                        first_missing_seq: previous + 1,
+                        last_missing_seq: seq - 1,
+                    },
+                },
+                outbound,
+            );
+        }
+        if self.push(DomainEvent::SshData { chunk }, outbound) {
+            self.ssh_delivered.insert(session_id, seq);
         } else {
             self.dropped = self.dropped.saturating_add(1);
         }
@@ -243,6 +272,7 @@ impl ClientSession {
             topics,
             run_ids,
             delivered: HashMap::new(),
+            ssh_delivered: HashMap::new(),
             dropped: 0,
         });
         Ok(id)
@@ -335,6 +365,13 @@ fn deliver(
     let mut index = 0;
     while index < events.len() {
         if !subscription.matches(&events[index]) {
+            index += 1;
+            continue;
+        }
+        if let DomainEvent::SshData { chunk } = &events[index] {
+            // Chunks are already coalesced by the SSH session pump; delivering
+            // them one by one keeps the per-session watermark simple.
+            subscription.send_ssh_chunk(chunk.clone(), outbound);
             index += 1;
             continue;
         }

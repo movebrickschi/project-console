@@ -46,7 +46,7 @@ describe("sidebar store", () => {
     vi.advanceTimersByTime(SIDEBAR_HOVER_DELAY - 1);
     sidebar.pointerLeave();
 
-    // The drawer throws itself over the view, so the pointer has to mean it.
+    // Opening resizes the workspace, so the pointer has to mean it.
     vi.advanceTimersByTime(SIDEBAR_HOVER_DELAY);
     expect(sidebar.collapsed).toBe(true);
   });

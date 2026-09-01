@@ -50,6 +50,16 @@ pub(crate) fn topic_of(event: &DomainEvent) -> EventTopic {
         | DomainEvent::CommandReordered { .. } => EventTopic::Commands,
         DomainEvent::RunStatusChanged { .. } => EventTopic::Runs,
         DomainEvent::LogAppended { .. } | DomainEvent::LogGap { .. } => EventTopic::Logs,
+        DomainEvent::SshData { .. }
+        | DomainEvent::SshGap { .. }
+        | DomainEvent::SshSessionChanged { .. }
+        | DomainEvent::SshMonitorUpdated { .. } => EventTopic::Ssh,
+        DomainEvent::ShellData { .. }
+        | DomainEvent::ShellGap { .. }
+        | DomainEvent::ShellSessionChanged { .. } => EventTopic::Shell,
+        DomainEvent::SftpSessionChanged { .. } | DomainEvent::SftpTransferChanged { .. } => {
+            EventTopic::Sftp
+        }
         DomainEvent::DaemonHealth { .. } | DomainEvent::EventsDropped { .. } => EventTopic::Daemon,
     }
 }
@@ -69,6 +79,9 @@ pub(crate) const fn topic_name(topic: EventTopic) -> &'static str {
         EventTopic::Commands => "commands",
         EventTopic::Runs => "runs",
         EventTopic::Logs => "logs",
+        EventTopic::Ssh => "ssh",
+        EventTopic::Shell => "shell",
+        EventTopic::Sftp => "sftp",
         EventTopic::Daemon => "daemon",
     }
 }

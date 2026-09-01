@@ -1,0 +1,403 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+
+import { pickExecutable } from "../api/dialog";
+import { toDaemonError, type DaemonError } from "../api/errors";
+import type { Host, SshAuthMethod } from "../api/generated";
+import { useHostsStore } from "../stores/hosts";
+import TagsInput from "./TagsInput.vue";
+
+const MAX_NAME_CHARS = 100;
+const MAX_ADDRESS_CHARS = 255;
+const MAX_USERNAME_CHARS = 100;
+const MAX_GROUP_CHARS = 50;
+const MAX_TAGS = 20;
+const MAX_TAG_CHARS = 50;
+
+const props = defineProps<{ open: boolean; host: Host | null }>();
+const emit = defineEmits<{ close: []; saved: [Host] }>();
+
+const hosts = useHostsStore();
+
+const name = ref("");
+const address = ref("");
+const port = ref(22);
+const username = ref("");
+const authMethod = ref<SshAuthMethod>("password");
+const privateKeyPath = ref("");
+const group = ref("");
+const tags = ref<string[]>([]);
+const secret = ref("");
+const clearSecret = ref(false);
+const submitting = ref(false);
+const failure = ref<DaemonError | null>(null);
+const touched = ref(false);
+
+const isEdit = computed(() => props.host !== null);
+const title = computed(() => (isEdit.value ? "编辑主机" : "新增主机"));
+const secretLabel = computed(() => (authMethod.value === "password" ? "密码" : "私钥口令"));
+const secretHint = computed(() => {
+  if (isEdit.value && props.host?.hasSecret === true) {
+    return "留空保持已存的凭据不变；凭据保存在系统凭据库中，不会回显。";
+  }
+  return authMethod.value === "password"
+    ? "密码保存在系统凭据库中，永远不会回传界面。"
+    : "私钥有口令时填写；同样保存在系统凭据库中。";
+});
+
+/** Existing groups feed the datalist so naming stays consistent. */
+const knownGroups = computed(() => {
+  const groups = new Set<string>();
+  for (const host of hosts.items) {
+    if (host.group !== "") {
+      groups.add(host.group);
+    }
+  }
+  return [...groups].sort((left, right) => left.localeCompare(right));
+});
+
+/** Client-side rules mirror the daemon limits so users get instant feedback. */
+const localErrors = computed(() => {
+  const errors: Record<string, string> = {};
+  if (name.value.trim() === "") {
+    errors["name"] = "请填写主机名称";
+  } else if (name.value.trim().length > MAX_NAME_CHARS) {
+    errors["name"] = `名称最多 ${MAX_NAME_CHARS} 个字符`;
+  }
+  if (address.value.trim() === "") {
+    errors["address"] = "请填写主机地址";
+  } else if (address.value.trim().length > MAX_ADDRESS_CHARS) {
+    errors["address"] = `地址最多 ${MAX_ADDRESS_CHARS} 个字符`;
+  }
+  if (!Number.isInteger(port.value) || port.value < 1 || port.value > 65535) {
+    errors["port"] = "端口必须在 1 到 65535 之间";
+  }
+  if (username.value.trim() === "") {
+    errors["username"] = "请填写登录用户名";
+  } else if (username.value.trim().length > MAX_USERNAME_CHARS) {
+    errors["username"] = `用户名最多 ${MAX_USERNAME_CHARS} 个字符`;
+  }
+  if (authMethod.value === "privateKey" && privateKeyPath.value.trim() === "") {
+    errors["privateKeyPath"] = "私钥认证需要选择私钥文件";
+  }
+  if (group.value.trim().length > MAX_GROUP_CHARS) {
+    errors["group"] = `分组最多 ${MAX_GROUP_CHARS} 个字符`;
+  }
+  if (tags.value.length > MAX_TAGS) {
+    errors["tags"] = `最多 ${MAX_TAGS} 个标签`;
+  }
+  return errors;
+});
+
+const serverField = computed(() => failure.value?.field ?? null);
+
+function errorFor(field: string): string | null {
+  if (touched.value && localErrors.value[field] !== undefined) {
+    return localErrors.value[field] ?? null;
+  }
+  if (serverField.value === field && failure.value !== null) {
+    return failure.value.message;
+  }
+  return null;
+}
+
+const isValid = computed(() => Object.keys(localErrors.value).length === 0);
+const generalError = computed(() => {
+  const error = failure.value;
+  if (error === null) {
+    return null;
+  }
+  const known = ["name", "address", "port", "username", "privateKeyPath", "group", "tags", "secret"];
+  return error.field !== undefined && known.includes(error.field) ? null : error.message;
+});
+
+function reset(): void {
+  const host = props.host;
+  name.value = host?.name ?? "";
+  address.value = host?.address ?? "";
+  port.value = host?.port ?? 22;
+  username.value = host?.username ?? "";
+  authMethod.value = host?.authMethod ?? "password";
+  privateKeyPath.value = host?.privateKeyPath ?? "";
+  group.value = host?.group ?? "";
+  tags.value = host === null ? [] : [...host.tags];
+  secret.value = "";
+  clearSecret.value = false;
+  failure.value = null;
+  touched.value = false;
+  submitting.value = false;
+}
+
+/* Only on the way in; resetting on close would blank fields mid-fade. */
+watch(
+  () => [props.open, props.host],
+  () => {
+    if (props.open) {
+      reset();
+    }
+  },
+  { immediate: true },
+);
+
+async function browseKey(): Promise<void> {
+  const selected = await pickExecutable(privateKeyPath.value);
+  if (selected !== null) {
+    privateKeyPath.value = selected;
+    failure.value = null;
+  }
+}
+
+async function submit(): Promise<void> {
+  touched.value = true;
+  if (!isValid.value || submitting.value) {
+    return;
+  }
+  submitting.value = true;
+  failure.value = null;
+  const shared = {
+    name: name.value.trim(),
+    address: address.value.trim(),
+    port: port.value,
+    username: username.value.trim(),
+    authMethod: authMethod.value,
+    privateKeyPath: authMethod.value === "privateKey" ? privateKeyPath.value.trim() : null,
+    group: group.value.trim(),
+    tags: [...tags.value],
+    secret: secret.value === "" ? null : secret.value,
+  };
+  try {
+    const host =
+      props.host === null
+        ? await hosts.create(shared)
+        : await hosts.update({
+            hostId: props.host.id,
+            ...shared,
+            clearSecret: clearSecret.value,
+          });
+    emit("saved", host);
+    emit("close");
+  } catch (caught) {
+    failure.value = toDaemonError(caught);
+  } finally {
+    submitting.value = false;
+  }
+}
+</script>
+
+<template>
+  <Transition name="dialog">
+    <div v-if="open" class="overlay" @click.self="emit('close')">
+      <form class="dialog card" :aria-label="title" @submit.prevent="submit">
+        <h2>{{ title }}</h2>
+
+        <div class="field">
+          <label for="host-name">名称</label>
+          <input
+            id="host-name"
+            v-model="name"
+            class="input"
+            type="text"
+            :maxlength="MAX_NAME_CHARS"
+            :aria-invalid="errorFor('name') !== null"
+            aria-describedby="host-name-error"
+          />
+          <p v-if="errorFor('name')" id="host-name-error" class="field-error">
+            {{ errorFor("name") }}
+          </p>
+        </div>
+
+        <div class="pair">
+          <div class="field">
+            <label for="host-address">地址</label>
+            <input
+              id="host-address"
+              v-model="address"
+              class="input mono"
+              type="text"
+              spellcheck="false"
+              placeholder="IP 或域名"
+              :maxlength="MAX_ADDRESS_CHARS"
+              :aria-invalid="errorFor('address') !== null"
+              aria-describedby="host-address-error"
+            />
+            <p v-if="errorFor('address')" id="host-address-error" class="field-error">
+              {{ errorFor("address") }}
+            </p>
+          </div>
+          <div class="field port-field">
+            <label for="host-port">端口</label>
+            <input
+              id="host-port"
+              v-model.number="port"
+              class="input mono"
+              type="number"
+              min="1"
+              max="65535"
+              :aria-invalid="errorFor('port') !== null"
+              aria-describedby="host-port-error"
+            />
+            <p v-if="errorFor('port')" id="host-port-error" class="field-error">
+              {{ errorFor("port") }}
+            </p>
+          </div>
+        </div>
+
+        <div class="pair">
+          <div class="field">
+            <label for="host-username">用户名</label>
+            <input
+              id="host-username"
+              v-model="username"
+              class="input mono"
+              type="text"
+              spellcheck="false"
+              :maxlength="MAX_USERNAME_CHARS"
+              :aria-invalid="errorFor('username') !== null"
+              aria-describedby="host-username-error"
+            />
+            <p v-if="errorFor('username')" id="host-username-error" class="field-error">
+              {{ errorFor("username") }}
+            </p>
+          </div>
+          <div class="field">
+            <label for="host-auth">认证方式</label>
+            <select id="host-auth" v-model="authMethod" class="select">
+              <option value="password">密码</option>
+              <option value="privateKey">私钥</option>
+            </select>
+          </div>
+        </div>
+
+        <div v-if="authMethod === 'privateKey'" class="field">
+          <label for="host-key">私钥文件</label>
+          <div class="row">
+            <input
+              id="host-key"
+              v-model="privateKeyPath"
+              class="input mono"
+              type="text"
+              spellcheck="false"
+              placeholder="OpenSSH 格式私钥路径"
+              :aria-invalid="errorFor('privateKeyPath') !== null"
+              aria-describedby="host-key-error"
+            />
+            <button type="button" class="button" @click="browseKey">选择文件…</button>
+          </div>
+          <p v-if="errorFor('privateKeyPath')" id="host-key-error" class="field-error">
+            {{ errorFor("privateKeyPath") }}
+          </p>
+        </div>
+
+        <div class="field">
+          <label for="host-secret">{{ secretLabel }}</label>
+          <input
+            id="host-secret"
+            v-model="secret"
+            class="input"
+            type="password"
+            autocomplete="new-password"
+            :placeholder="isEdit && host?.hasSecret ? '留空保持不变' : ''"
+            :aria-invalid="errorFor('secret') !== null"
+            aria-describedby="host-secret-hint"
+          />
+          <p v-if="errorFor('secret')" class="field-error">{{ errorFor("secret") }}</p>
+          <p v-else id="host-secret-hint" class="field-hint">{{ secretHint }}</p>
+          <label v-if="isEdit && host?.hasSecret" class="clear-secret">
+            <input v-model="clearSecret" type="checkbox" />
+            <span>清除已保存的凭据</span>
+          </label>
+        </div>
+
+        <div class="pair">
+          <div class="field">
+            <label for="host-group">分组</label>
+            <input
+              id="host-group"
+              v-model="group"
+              class="input"
+              type="text"
+              list="host-group-options"
+              :maxlength="MAX_GROUP_CHARS"
+              :aria-invalid="errorFor('group') !== null"
+            />
+            <datalist id="host-group-options">
+              <option v-for="known in knownGroups" :key="known" :value="known" />
+            </datalist>
+            <p v-if="errorFor('group')" class="field-error">{{ errorFor("group") }}</p>
+          </div>
+          <div class="field">
+            <label for="host-tags">标签</label>
+            <TagsInput
+              id="host-tags"
+              v-model="tags"
+              :max-tags="MAX_TAGS"
+              :max-tag-length="MAX_TAG_CHARS"
+              :invalid="errorFor('tags') !== null"
+              described-by="host-tags-error"
+            />
+            <p v-if="errorFor('tags')" id="host-tags-error" class="field-error">
+              {{ errorFor("tags") }}
+            </p>
+          </div>
+        </div>
+
+        <p v-if="generalError" class="field-error" role="alert">{{ generalError }}</p>
+
+        <div class="actions">
+          <button type="button" class="button" :disabled="submitting" @click="emit('close')">
+            取消
+          </button>
+          <button type="submit" class="button button--primary" :disabled="submitting">
+            {{ submitting ? "保存中…" : "保存" }}
+          </button>
+        </div>
+      </form>
+    </div>
+  </Transition>
+</template>
+
+<style scoped>
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: var(--overlay);
+}
+
+.dialog {
+  display: grid;
+  gap: var(--space-3);
+  width: min(560px, 100%);
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+  padding: var(--space-4);
+  box-shadow: var(--shadow-lg);
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+
+.pair:has(.port-field) {
+  grid-template-columns: 1fr 120px;
+}
+
+.clear-secret {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  font-size: 12px;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+</style>

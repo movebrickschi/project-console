@@ -1,0 +1,42 @@
+/* xterm.css hard-codes .xterm-viewport { background: #000 }. Theme background
+   and default text therefore have to win via the host's --xt-* variables. */
+
+.terminal-host .xterm-viewport,
+.terminal-host .xterm-scrollable-element,
+.terminal-host .xterm-screen {
+  background-color: var(--xt-bg) !important;
+}
+
+.terminal-host .xterm-rows {
+  color: var(--xt-fg) !important;
+}
+
+.terminal-host .xterm-cursor-block {
+  background-color: var(--xt-cursor) !important;
+  color: var(--xt-bg) !important;
+}
+
+.terminal-host .xterm-cursor-bar {
+  box-shadow: 1px 0 0 var(--xt-cursor) inset !important;
+}
+
+.terminal-host .xterm-cursor-underline {
+  border-bottom-color: var(--xt-cursor) !important;
+}
+
+.terminal-host .xterm-fg-0 { color: var(--xt-black) !important; }
+.terminal-host .xterm-fg-1 { color: var(--xt-red) !important; }
+.terminal-host .xterm-fg-2 { color: var(--xt-green) !important; }
+.terminal-host .xterm-fg-3 { color: var(--xt-yellow) !important; }
+.terminal-host .xterm-fg-4 { color: var(--xt-blue) !important; }
+.terminal-host .xterm-fg-5 { color: var(--xt-magenta) !important; }
+.terminal-host .xterm-fg-6 { color: var(--xt-cyan) !important; }
+.terminal-host .xterm-fg-7 { color: var(--xt-white) !important; }
+.terminal-host .xterm-fg-8 { color: var(--xt-bright-black) !important; }
+.terminal-host .xterm-fg-9 { color: var(--xt-bright-red) !important; }
+.terminal-host .xterm-fg-10 { color: var(--xt-bright-green) !important; }
+.terminal-host .xterm-fg-11 { color: var(--xt-bright-yellow) !important; }
+.terminal-host .xterm-fg-12 { color: var(--xt-bright-blue) !important; }
+.terminal-host .xterm-fg-13 { color: var(--xt-bright-magenta) !important; }
+.terminal-host .xterm-fg-14 { color: var(--xt-bright-cyan) !important; }
+.terminal-host .xterm-fg-15 { color: var(--xt-bright-white) !important; }

@@ -634,6 +634,67 @@ async fn a_shell_command_hands_its_arguments_to_the_child_unchanged() {
     daemon.wait().await.expect("daemon should stop");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_command_chains_when_the_form_splits_operators_into_args() {
+    let root = TemporaryRoot::new();
+    let daemon = RunningDaemon::start(root.paths())
+        .await
+        .expect("daemon should start");
+    let runtime = daemon.runtime_info().clone();
+    let mut client = TestClient::connect(&runtime.endpoint).await;
+    let _ = client.hello(&runtime.token).await;
+    let project_id = create_project(&mut client, &root.project()).await;
+
+    // Same shape the command-line field produces for `exe && exe write-args`.
+    let dump = root.file("chained.txt");
+    let created = client
+        .call(
+            RpcMethod::CommandsCreate,
+            CreateCommandParams {
+                project_id,
+                name: "shell chain".to_owned(),
+                program: format!("\"{}\"", fixture()),
+                args: vec![
+                    "exit".to_owned(),
+                    "0".to_owned(),
+                    "&&".to_owned(),
+                    fixture(),
+                    "write-args".to_owned(),
+                    dump.to_string_lossy().into_owned(),
+                    "chained".to_owned(),
+                ],
+                cwd: None,
+                env: BTreeMap::new(),
+                execution_mode: ExecutionMode::Shell,
+                autostart: false,
+                restart_policy: RestartPolicy::Never,
+                stop_timeout_ms: 100,
+            },
+        )
+        .await;
+    assert!(created.get("error").is_none(), "{created}");
+    let command_id: CommandId = serde_json::from_value(created["result"]["command"]["id"].clone())
+        .expect("command id should deserialize");
+
+    let started = run_from(
+        &client
+            .call(RpcMethod::RunsStart, StartRunParams { command_id })
+            .await,
+    );
+    let finished = wait_for_run(&mut client, &started.id, |run| !run.state.is_active()).await;
+    assert_eq!(finished.state, RunState::Exited, "{finished:?}");
+    assert_eq!(finished.exit_code, Some(0), "{finished:?}");
+
+    let received = fs::read_to_string(&dump).expect("the second command should have run");
+    assert_eq!(received, "chained");
+
+    let shutdown = client
+        .call(RpcMethod::SystemShutdown, ShutdownParams { force: true })
+        .await;
+    assert_eq!(shutdown["result"]["accepted"], true);
+    daemon.wait().await.expect("daemon should stop");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn crash_loop_autostart_and_startup_reconciliation_are_bounded_and_authoritative() {
     let root = TemporaryRoot::new();

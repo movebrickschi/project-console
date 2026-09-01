@@ -11,12 +11,14 @@ import ErrorNotice from "../components/ErrorNotice.vue";
 import LoadingState from "../components/LoadingState.vue";
 import MenuButton from "../components/MenuButton.vue";
 import ProjectFormDialog from "../components/ProjectFormDialog.vue";
+import { useConnectionStore } from "../stores/connection";
 import { useProjectsStore } from "../stores/projects";
 import { useUiStore } from "../stores/ui";
 
 type PendingAction = "archive" | "restore" | "delete";
 
 const projects = useProjectsStore();
+const connection = useConnectionStore();
 const ui = useUiStore();
 
 const formOpen = ref(false);
@@ -149,6 +151,13 @@ function clearFilters(): void {
 onMounted(() => {
   void projects.ensureLoaded();
 });
+
+async function retryLoad(): Promise<void> {
+  if (!connection.isConnected) {
+    await connection.reconnect();
+  }
+  await projects.refresh();
+}
 </script>
 
 <template>
@@ -235,7 +244,7 @@ onMounted(() => {
       </button>
     </div>
 
-    <ErrorNotice v-if="projects.error" :error="projects.error" @retry="projects.refresh()" />
+    <ErrorNotice v-if="projects.error" :error="projects.error" @retry="retryLoad" />
     <LoadingState v-else-if="projects.loading && !projects.loaded" />
     <EmptyState
       v-else-if="projects.isEmpty && projects.hasFilters"

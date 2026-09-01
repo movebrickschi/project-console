@@ -7,8 +7,9 @@ mod worker;
 
 pub use error::{StorageError, StorageResult};
 pub use repositories::{
-    CommandDeleteOutcome, CommandRepository, ProjectRepository, Repositories, RunRepository,
-    SettingsRepository,
+    CommandDeleteOutcome, CommandRepository, HostRepository, KnownHostKey, ProjectRepository,
+    Repositories, RunRepository, SettingsRepository, SshKnownHostRepository,
+    TerminalHistoryRepository,
 };
 pub use worker::Storage;
 

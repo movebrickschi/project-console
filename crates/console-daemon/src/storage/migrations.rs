@@ -6,7 +6,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::{StorageError, StorageResult};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 4;
+pub const LATEST_SCHEMA_VERSION: i64 = 6;
 
 struct Migration {
     version: i64,
@@ -108,6 +108,64 @@ const MIGRATIONS: &[Migration] = &[
         -- v3 let a project be archived and pinned at once, which hid the pin in
         -- the default list and floated the project above active ones elsewhere.
         UPDATE projects SET pinned = 0 WHERE archived = 1;
+    "#,
+    },
+    Migration {
+        version: 5,
+        sql: r#"
+        -- Registered SSH hosts. Secrets live in the OS credential store; the
+        -- row only records whether one exists.
+        CREATE TABLE hosts (
+            id TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL UNIQUE,
+            address TEXT NOT NULL,
+            port INTEGER NOT NULL DEFAULT 22 CHECK (port BETWEEN 1 AND 65535),
+            username TEXT NOT NULL,
+            auth_method TEXT NOT NULL DEFAULT 'password'
+                CHECK (auth_method IN ('password', 'privateKey')),
+            private_key_path TEXT,
+            group_name TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            has_secret INTEGER NOT NULL DEFAULT 0 CHECK (has_secret IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_connected_at TEXT
+        );
+
+        CREATE INDEX idx_hosts_name
+            ON hosts(name COLLATE NOCASE, id);
+
+        -- Trust-on-first-use fingerprints for SSH server keys, one per
+        -- endpoint and key algorithm.
+        CREATE TABLE ssh_known_hosts (
+            address TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            key_type TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL,
+            PRIMARY KEY (address, port, key_type)
+        );
+    "#,
+    },
+    Migration {
+        version: 6,
+        sql: r#"
+        -- Per-host terminal command and path history. Unlimited by design:
+        -- rows are only removed when the host is deleted or the operator
+        -- clears them. Secrets never belong here; the recorder skips
+        -- control sequences and empty lines.
+        CREATE TABLE terminal_history (
+            id TEXT PRIMARY KEY NOT NULL,
+            host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK (kind IN ('command', 'path')),
+            value TEXT NOT NULL,
+            used_at TEXT NOT NULL,
+            use_count INTEGER NOT NULL DEFAULT 1 CHECK (use_count >= 1),
+            UNIQUE(host_id, kind, value)
+        );
+
+        CREATE INDEX idx_terminal_history_host_used
+            ON terminal_history(host_id, kind, used_at DESC, id);
     "#,
     },
 ];

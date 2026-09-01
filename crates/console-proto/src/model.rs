@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{CommandId, ProjectId, RunId, SessionId, SubscriptionId, UtcTimestamp};
+use crate::{
+    CommandId, HostId, ProjectId, RunId, SessionId, SftpSessionId, SftpTransferId, ShellSessionId,
+    SshSessionId, SubscriptionId, UtcTimestamp,
+};
 
 /// Git metadata discovered for a project directory.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
@@ -59,6 +62,9 @@ pub enum ProjectSort {
 pub enum ExecutionMode {
     #[default]
     Direct,
+    /// Join `program` and `args` into a script for `cmd.exe /S /C` or `/bin/sh
+    /// -c`. Standalone tokens that are shell operators stay unquoted so
+    /// chaining works; every other argument is quoted.
     Shell,
 }
 
@@ -166,6 +172,351 @@ pub struct LogGap {
     pub last_missing_seq: u64,
 }
 
+/// How the daemon authenticates an SSH connection to a remote host.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SshAuthMethod {
+    /// Password kept in the operating system credential store.
+    #[default]
+    Password,
+    /// Private key file on disk; its passphrase lives in the credential store.
+    PrivateKey,
+}
+
+/// A registered remote SSH host. Secrets never leave the daemon; the GUI only
+/// learns whether one is stored.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Host {
+    pub id: HostId,
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_method: SshAuthMethod,
+    pub private_key_path: Option<String>,
+    pub group: String,
+    pub tags: Vec<String>,
+    /// Whether a password or key passphrase is stored for this host.
+    pub has_secret: bool,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
+    pub last_connected_at: Option<UtcTimestamp>,
+}
+
+/// Lifecycle state of an interactive SSH session owned by the daemon.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SshSessionState {
+    Connecting,
+    Connected,
+    /// The channel ended normally (remote exit, or a requested close).
+    Closed,
+    /// Connecting or the established channel failed; `error` explains why.
+    Failed,
+}
+
+impl SshSessionState {
+    /// Returns whether the session can still carry terminal traffic.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Connecting | Self::Connected)
+    }
+}
+
+/// Snapshot of one daemon-owned SSH session.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SshSessionInfo {
+    pub id: SshSessionId,
+    pub host_id: HostId,
+    pub host_name: String,
+    pub address: String,
+    pub port: u16,
+    pub username: String,
+    pub state: SshSessionState,
+    pub started_at: UtcTimestamp,
+    pub ended_at: Option<UtcTimestamp>,
+    pub error: Option<String>,
+    /// Sequence number of the newest terminal chunk produced so far.
+    pub last_seq: u64,
+}
+
+/// One ordered slice of terminal output, base64-encoded raw bytes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SshDataChunk {
+    pub session_id: SshSessionId,
+    pub seq: u64,
+    pub data_base64: String,
+}
+
+/// Snapshot of one daemon-owned local shell (PTY) session.
+///
+/// Local consoles share the SSH session lifecycle vocabulary
+/// ([`SshSessionState`]): they spawn asynchronously, stay alive across GUI
+/// restarts, and end through `shell.close` or a process exit.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellSessionInfo {
+    pub id: ShellSessionId,
+    /// Short label for the tab, e.g. `PowerShell` or `bash`.
+    /// Updated through `shell.rename` so multiple consoles can be told apart.
+    pub title: String,
+    /// Executable that was spawned.
+    pub shell: String,
+    /// Working directory of the PTY process.
+    pub cwd: String,
+    pub state: SshSessionState,
+    pub started_at: UtcTimestamp,
+    pub ended_at: Option<UtcTimestamp>,
+    pub error: Option<String>,
+    /// Sequence number of the newest terminal chunk produced so far.
+    pub last_seq: u64,
+}
+
+/// One ordered slice of local-console output, base64-encoded raw bytes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellDataChunk {
+    pub session_id: ShellSessionId,
+    pub seq: u64,
+    pub data_base64: String,
+}
+
+/// Describes local-console chunks that were not delivered to a subscriber.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellGap {
+    pub session_id: ShellSessionId,
+    pub first_missing_seq: u64,
+    pub last_missing_seq: u64,
+}
+
+/// Describes terminal chunks that were not delivered to a subscriber.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SshGap {
+    pub session_id: SshSessionId,
+    pub first_missing_seq: u64,
+    pub last_missing_seq: u64,
+}
+
+/// Snapshot of one daemon-owned SFTP file-manager session.
+///
+/// SFTP sessions share the terminal session lifecycle vocabulary
+/// ([`SshSessionState`]): they connect asynchronously, stay alive across GUI
+/// restarts, and end through `sftp.close` or a transport failure.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpSessionInfo {
+    pub id: SftpSessionId,
+    pub host_id: HostId,
+    pub host_name: String,
+    pub address: String,
+    pub port: u16,
+    pub username: String,
+    pub state: SshSessionState,
+    /// Absolute home directory resolved right after the connection came up;
+    /// `None` until the session reaches `Connected`.
+    pub home_directory: Option<String>,
+    pub started_at: UtcTimestamp,
+    pub ended_at: Option<UtcTimestamp>,
+    pub error: Option<String>,
+}
+
+/// One remote directory entry returned by `sftp.list`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpEntry {
+    pub name: String,
+    /// Absolute POSIX path of the entry.
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub modified_at: Option<UtcTimestamp>,
+    /// `ls -l` style permission string, e.g. `drwxr-xr-x`.
+    pub permissions: String,
+    /// Owner name when the server reports one, otherwise the numeric uid.
+    pub owner: String,
+    /// Group name when the server reports one, otherwise the numeric gid.
+    pub group: String,
+}
+
+/// Direction of an SFTP file transfer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SftpTransferKind {
+    Upload,
+    Download,
+    /// Local path is tar.gz'd, uploaded, then extracted on the host.
+    PackUpload,
+    /// Remote path is tar.gz'd, downloaded, then extracted locally.
+    PackDownload,
+}
+
+/// Lifecycle state of an SFTP file transfer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SftpTransferState {
+    Running,
+    Done,
+    Failed,
+}
+
+/// Progress snapshot of one daemon-side SFTP transfer. The daemon streams the
+/// bytes itself; the GUI only observes progress through
+/// `sftp.transfer_changed` events.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpTransfer {
+    pub id: SftpTransferId,
+    pub session_id: SftpSessionId,
+    pub kind: SftpTransferKind,
+    pub file_name: String,
+    pub remote_path: String,
+    pub local_path: String,
+    pub transferred_bytes: u64,
+    /// Total size when known ahead of time; `None` when the source could not
+    /// be sized before the transfer started.
+    pub total_bytes: Option<u64>,
+    pub state: SftpTransferState,
+    pub error: Option<String>,
+    pub started_at: UtcTimestamp,
+}
+
+/// One filesystem on a monitored SSH host.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostDisk {
+    pub path: String,
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub fstype: Option<String>,
+    pub read_bytes: u64,
+    pub write_bytes: u64,
+    pub read_bps: u64,
+    pub write_bps: u64,
+}
+
+/// One logical CPU core sampled from a monitored SSH host.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCpuCore {
+    pub index: u32,
+    /// Thousandths of a percent (1234 = 1.234%).
+    pub percent_milli: u32,
+}
+
+/// One network interface on a monitored SSH host, with rates computed
+/// from the previous sample.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostNic {
+    pub name: String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+}
+
+/// One process sampled from a monitored SSH host.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostProcess {
+    pub pid: u32,
+    pub ppid: Option<u32>,
+    pub user: String,
+    /// Thousandths of a percent (1234 = 1.234%).
+    pub cpu_percent_milli: u32,
+    /// Thousandths of a percent of physical memory.
+    pub mem_percent_milli: u32,
+    pub rss_bytes: u64,
+    pub state: String,
+    /// Seconds since the process started; `None` when the host did not report it.
+    pub etime_secs: Option<u64>,
+    pub command: String,
+}
+
+/// A TCP/UDP socket observed on a monitored SSH host.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostConnection {
+    pub protocol: String,
+    pub local_address: String,
+    pub remote_address: String,
+    pub state: String,
+    pub pid: Option<u32>,
+    pub process: Option<String>,
+    pub listen: bool,
+}
+
+/// Periodic system snapshot collected over a non-PTY SSH exec channel.
+///
+/// Percentages and load averages are stored as milli-units so the event
+/// type can stay `Eq` (1234 = 1.234%, 1500 = load 1.500).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostMonitorSnapshot {
+    pub session_id: SshSessionId,
+    pub host_id: HostId,
+    pub collected_at: UtcTimestamp,
+    /// Round-trip time of the collector exec, used as a latency proxy.
+    pub sample_ms: u32,
+    pub hostname: Option<String>,
+    pub os: Option<String>,
+    pub kernel: Option<String>,
+    pub ips: Vec<String>,
+    pub uptime_secs: Option<u64>,
+    pub load1_milli: Option<u32>,
+    pub load5_milli: Option<u32>,
+    pub load15_milli: Option<u32>,
+    pub timezone: Option<String>,
+    pub cpu_percent_milli: Option<u32>,
+    pub cpu_cores: Option<u32>,
+    pub cpu_core_usage: Vec<HostCpuCore>,
+    pub mem_used_bytes: Option<u64>,
+    pub mem_total_bytes: Option<u64>,
+    pub mem_free_bytes: Option<u64>,
+    pub mem_cached_bytes: Option<u64>,
+    pub swap_used_bytes: Option<u64>,
+    pub swap_total_bytes: Option<u64>,
+    pub disks: Vec<HostDisk>,
+    pub nics: Vec<HostNic>,
+    pub top_processes: Vec<HostProcess>,
+    pub error: Option<String>,
+}
+
+/// A directory or file name returned by `ssh.listPaths`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePathEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// Kind of terminal history entry stored per host.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalHistoryKind {
+    Command,
+    Path,
+}
+
+/// One command or path the operator has used on a host.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalHistoryEntry {
+    pub id: String,
+    pub host_id: HostId,
+    pub kind: TerminalHistoryKind,
+    pub value: String,
+    pub used_at: UtcTimestamp,
+    pub use_count: u32,
+}
+
 /// Event topics clients can subscribe to.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -174,6 +525,9 @@ pub enum EventTopic {
     Commands,
     Runs,
     Logs,
+    Ssh,
+    Shell,
+    Sftp,
     Daemon,
 }
 
@@ -229,6 +583,24 @@ pub enum DomainEvent {
     LogAppended { batch: LogBatch },
     #[serde(rename = "log.gap")]
     LogGap { gap: LogGap },
+    #[serde(rename = "ssh.data")]
+    SshData { chunk: SshDataChunk },
+    #[serde(rename = "ssh.gap")]
+    SshGap { gap: SshGap },
+    #[serde(rename = "ssh.session_changed")]
+    SshSessionChanged { session: SshSessionInfo },
+    #[serde(rename = "ssh.monitor_updated")]
+    SshMonitorUpdated { snapshot: HostMonitorSnapshot },
+    #[serde(rename = "shell.data")]
+    ShellData { chunk: ShellDataChunk },
+    #[serde(rename = "shell.gap")]
+    ShellGap { gap: ShellGap },
+    #[serde(rename = "shell.session_changed")]
+    ShellSessionChanged { session: ShellSessionInfo },
+    #[serde(rename = "sftp.session_changed")]
+    SftpSessionChanged { session: SftpSessionInfo },
+    #[serde(rename = "sftp.transfer_changed")]
+    SftpTransferChanged { transfer: SftpTransfer },
     #[serde(rename = "daemon.health")]
     DaemonHealth { health: DaemonHealth },
     /// Emitted when a subscriber fell behind and must reload authoritative snapshots.
@@ -285,6 +657,20 @@ pub struct Settings {
     pub max_runs_per_command: u32,
     pub default_stop_timeout_ms: u32,
     pub launch_daemon_at_login: bool,
+    /// Local image used as the SSH terminal backdrop. `None` keeps the
+    /// theme background. Older saved settings decode as `None`.
+    #[serde(default)]
+    pub terminal_background_path: Option<String>,
+    /// 0–100 overlay strength of the backdrop image. Older saved settings
+    /// decode as the built-in default rather than failing.
+    #[serde(default = "default_terminal_background_opacity")]
+    pub terminal_background_opacity: u8,
+}
+
+pub const DEFAULT_TERMINAL_BACKGROUND_OPACITY: u8 = 22;
+
+const fn default_terminal_background_opacity() -> u8 {
+    DEFAULT_TERMINAL_BACKGROUND_OPACITY
 }
 
 /// Static and runtime daemon diagnostics safe to show in the GUI.

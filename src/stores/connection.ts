@@ -133,10 +133,31 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  function waitUntilConnected(timeoutMs: number): Promise<boolean> {
+    if (isConnected.value) {
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      const started = Date.now();
+      const timer = window.setInterval(() => {
+        if (isConnected.value) {
+          window.clearInterval(timer);
+          resolve(true);
+          return;
+        }
+        if (Date.now() - started >= timeoutMs) {
+          window.clearInterval(timer);
+          resolve(isConnected.value);
+        }
+      }, 50);
+    });
+  }
+
   async function reconnect(): Promise<void> {
     try {
       await requestReconnect();
       ui.notify("info", "正在重新连接守护进程");
+      await waitUntilConnected(8_000);
     } catch (error) {
       ui.reportError(toDaemonError(error), "重连失败");
     }

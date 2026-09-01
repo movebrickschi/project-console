@@ -5,13 +5,21 @@ import type {
   Command,
   ConnectionStatus,
   EventNotification,
+  Host,
   Project,
   Run,
   RpcMethod,
   Settings,
+  SftpEntry,
+  SftpSessionInfo,
+  SftpTransfer,
+  ShellSessionInfo,
+  SshSessionInfo,
 } from "../api/generated";
 import { setInvokeHandler } from "./tauri-core";
 import { emitHostEvent, resetHostEvents } from "./tauri-event";
+import { resetNotifications } from "./tauri-notification";
+import { resetWindow } from "./tauri-window";
 
 export type RpcHandlers = Partial<Record<RpcMethod, (params: never) => unknown>>;
 
@@ -97,6 +105,106 @@ export function sampleRun(overrides: Partial<Run> = {}): Run {
   };
 }
 
+export function sampleHost(overrides: Partial<Host> = {}): Host {
+  return {
+    id: "host-1",
+    name: "示例服务器",
+    address: "192.168.1.10",
+    port: 22,
+    username: "root",
+    authMethod: "password",
+    privateKeyPath: null,
+    group: "",
+    tags: ["centos"],
+    hasSecret: true,
+    createdAt: "2026-07-01T00:00:00Z",
+    updatedAt: "2026-07-02T00:00:00Z",
+    lastConnectedAt: null,
+    ...overrides,
+  };
+}
+
+export function sampleSshSession(overrides: Partial<SshSessionInfo> = {}): SshSessionInfo {
+  return {
+    id: "ssh-session-1",
+    hostId: "host-1",
+    hostName: "示例服务器",
+    address: "192.168.1.10",
+    port: 22,
+    username: "root",
+    state: "connected",
+    startedAt: "2026-08-13T08:00:00Z",
+    endedAt: null,
+    error: null,
+    lastSeq: 0,
+    ...overrides,
+  };
+}
+
+export function sampleShellSession(overrides: Partial<ShellSessionInfo> = {}): ShellSessionInfo {
+  return {
+    id: "shell-session-1",
+    title: "PowerShell",
+    shell: "powershell.exe",
+    cwd: "C:/Users/Administrator",
+    state: "connected",
+    startedAt: "2026-08-13T08:00:00Z",
+    endedAt: null,
+    error: null,
+    lastSeq: 0,
+    ...overrides,
+  };
+}
+
+export function sampleSftpSession(overrides: Partial<SftpSessionInfo> = {}): SftpSessionInfo {
+  return {
+    id: "sftp-session-1",
+    hostId: "host-1",
+    hostName: "示例服务器",
+    address: "192.168.1.10",
+    port: 22,
+    username: "root",
+    state: "connected",
+    homeDirectory: "/root",
+    startedAt: "2026-08-13T08:00:00Z",
+    endedAt: null,
+    error: null,
+    ...overrides,
+  };
+}
+
+export function sampleSftpEntry(overrides: Partial<SftpEntry> = {}): SftpEntry {
+  return {
+    name: "app.log",
+    path: "/root/app.log",
+    isDir: false,
+    isSymlink: false,
+    size: 2_048,
+    modifiedAt: "2026-08-13T07:00:00Z",
+    permissions: "-rw-r--r--",
+    owner: "root",
+    group: "root",
+    ...overrides,
+  };
+}
+
+export function sampleSftpTransfer(overrides: Partial<SftpTransfer> = {}): SftpTransfer {
+  return {
+    id: "transfer-1",
+    sessionId: "sftp-session-1",
+    kind: "upload",
+    fileName: "app.log",
+    remotePath: "/root/app.log",
+    localPath: "C:/downloads/app.log",
+    transferredBytes: 0,
+    totalBytes: 2_048,
+    state: "running",
+    error: null,
+    startedAt: "2026-08-13T08:00:00Z",
+    ...overrides,
+  };
+}
+
 export function sampleSettings(overrides: Partial<Settings> = {}): Settings {
   return {
     theme: "system",
@@ -108,6 +216,8 @@ export function sampleSettings(overrides: Partial<Settings> = {}): Settings {
     maxRunsPerCommand: 200,
     defaultStopTimeoutMs: 10_000,
     launchDaemonAtLogin: false,
+    terminalBackgroundPath: null,
+    terminalBackgroundOpacity: 22,
     ...overrides,
   };
 }
@@ -120,6 +230,8 @@ export function sampleSettings(overrides: Partial<Settings> = {}): Settings {
 export function installFakeHost(handlers: RpcHandlers = {}): FakeHost {
   resetHostEvents();
   resetDaemonBridge();
+  resetNotifications();
+  resetWindow();
   setActivePinia(createPinia());
   Object.defineProperty(window, "__TAURI_INTERNALS__", {
     configurable: true,
@@ -168,6 +280,9 @@ export function installFakeHost(handlers: RpcHandlers = {}): FakeHost {
     if (command === "open_project_directory") {
       host.directoryOpens.push(args["projectId"] as string);
       return null;
+    }
+    if (command === "read_local_image") {
+      return "data:image/png;base64,AAAA";
     }
     if (command !== "daemon_call") {
       throw { code: -32601, message: `unexpected host command ${command}` };

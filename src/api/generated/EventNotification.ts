@@ -2,15 +2,24 @@
 import type { Command } from "./Command";
 import type { CommandId } from "./CommandId";
 import type { DaemonHealth } from "./DaemonHealth";
+import type { HostMonitorSnapshot } from "./HostMonitorSnapshot";
 import type { LogBatch } from "./LogBatch";
 import type { LogGap } from "./LogGap";
 import type { Project } from "./Project";
 import type { ProjectId } from "./ProjectId";
 import type { Run } from "./Run";
+import type { SftpSessionInfo } from "./SftpSessionInfo";
+import type { SftpTransfer } from "./SftpTransfer";
+import type { ShellDataChunk } from "./ShellDataChunk";
+import type { ShellGap } from "./ShellGap";
+import type { ShellSessionInfo } from "./ShellSessionInfo";
+import type { SshDataChunk } from "./SshDataChunk";
+import type { SshGap } from "./SshGap";
+import type { SshSessionInfo } from "./SshSessionInfo";
 import type { SubscriptionId } from "./SubscriptionId";
 import type { UtcTimestamp } from "./UtcTimestamp";
 
 /**
  * Notification body delivered through the `event` JSON-RPC method.
  */
-export type EventNotification = { subscriptionId: SubscriptionId, topic: string, occurredAt: UtcTimestamp, } & ({ "type": "project.created", "payload": { project: Project, } } | { "type": "project.updated", "payload": { project: Project, } } | { "type": "project.archived", "payload": { projectId: ProjectId, } } | { "type": "project.restored", "payload": { projectId: ProjectId, } } | { "type": "project.deleted", "payload": { projectId: ProjectId, } } | { "type": "command.created", "payload": { command: Command, } } | { "type": "command.updated", "payload": { command: Command, } } | { "type": "command.deleted", "payload": { projectId: ProjectId, commandId: CommandId, } } | { "type": "command.reordered", "payload": { projectId: ProjectId, commandIds: Array<CommandId>, } } | { "type": "run.status_changed", "payload": { run: Run, } } | { "type": "log.appended", "payload": { batch: LogBatch, } } | { "type": "log.gap", "payload": { gap: LogGap, } } | { "type": "daemon.health", "payload": { health: DaemonHealth, } } | { "type": "events.dropped", "payload": { count: number, } });
+export type EventNotification = { subscriptionId: SubscriptionId, topic: string, occurredAt: UtcTimestamp, } & ({ "type": "project.created", "payload": { project: Project, } } | { "type": "project.updated", "payload": { project: Project, } } | { "type": "project.archived", "payload": { projectId: ProjectId, } } | { "type": "project.restored", "payload": { projectId: ProjectId, } } | { "type": "project.deleted", "payload": { projectId: ProjectId, } } | { "type": "command.created", "payload": { command: Command, } } | { "type": "command.updated", "payload": { command: Command, } } | { "type": "command.deleted", "payload": { projectId: ProjectId, commandId: CommandId, } } | { "type": "command.reordered", "payload": { projectId: ProjectId, commandIds: Array<CommandId>, } } | { "type": "run.status_changed", "payload": { run: Run, } } | { "type": "log.appended", "payload": { batch: LogBatch, } } | { "type": "log.gap", "payload": { gap: LogGap, } } | { "type": "ssh.data", "payload": { chunk: SshDataChunk, } } | { "type": "ssh.gap", "payload": { gap: SshGap, } } | { "type": "ssh.session_changed", "payload": { session: SshSessionInfo, } } | { "type": "ssh.monitor_updated", "payload": { snapshot: HostMonitorSnapshot, } } | { "type": "shell.data", "payload": { chunk: ShellDataChunk, } } | { "type": "shell.gap", "payload": { gap: ShellGap, } } | { "type": "shell.session_changed", "payload": { session: ShellSessionInfo, } } | { "type": "sftp.session_changed", "payload": { session: SftpSessionInfo, } } | { "type": "sftp.transfer_changed", "payload": { transfer: SftpTransfer, } } | { "type": "daemon.health", "payload": { health: DaemonHealth, } } | { "type": "events.dropped", "payload": { count: number, } });
