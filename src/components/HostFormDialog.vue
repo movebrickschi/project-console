@@ -4,9 +4,10 @@ import { computed, ref, watch } from "vue";
 import { api } from "../api/client";
 import { pickExecutable } from "../api/dialog";
 import { toDaemonError, type DaemonError } from "../api/errors";
-import type { Host, SshAuthMethod } from "../api/generated";
+import type { Host, HostSecretKind, SshAuthMethod } from "../api/generated";
 import { useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
+import SecretToggle from "./SecretToggle.vue";
 import TagsInput from "./TagsInput.vue";
 
 const MAX_NAME_CHARS = 100;
@@ -39,16 +40,20 @@ const submitting = ref(false);
 const forgettingKey = ref(false);
 const failure = ref<DaemonError | null>(null);
 const touched = ref(false);
+const shown = ref<Set<HostSecretKind>>(new Set());
+/** Kinds already fetched from the credential store, so a re-show is free. */
+const fetched = ref<Set<HostSecretKind>>(new Set());
+const revealing = ref<HostSecretKind | null>(null);
 
 const isEdit = computed(() => props.host !== null);
 const title = computed(() => (isEdit.value ? "编辑主机" : "新增主机"));
 const secretLabel = computed(() => (authMethod.value === "password" ? "密码" : "私钥口令"));
 const secretHint = computed(() => {
   if (isEdit.value && props.host?.hasSecret === true) {
-    return "留空保持已存的凭据不变；凭据保存在系统凭据库中，不会回显。";
+    return "留空保持已存的凭据不变；点眼睛可以从系统凭据库里取出来看。";
   }
   return authMethod.value === "password"
-    ? "密码保存在系统凭据库中，永远不会回传界面。"
+    ? "密码保存在系统凭据库中。"
     : "私钥有口令时填写；同样保存在系统凭据库中。";
 });
 
@@ -59,7 +64,7 @@ const sudoHint = computed(() => {
     return "以 root 登录时不需要 sudo 密码。";
   }
   if (isEdit.value && props.host?.hasSudoSecret === true) {
-    return "留空保持已存的 sudo 密码不变；保存后已连着的会话下次刷新就会用上。";
+    return "留空保持已存的 sudo 密码不变；点眼睛可以取出来看，保存后已连着的会话下次刷新就会用上。";
   }
   return "可选。登录用户自身权限不够时（读取容器名称和镜像、重启容器、结束 root 的进程），守护进程用它执行 sudo。同样只存在系统凭据库中。";
 });
@@ -164,6 +169,50 @@ function reset(): void {
   touched.value = false;
   submitting.value = false;
   forgettingKey.value = false;
+  shown.value = new Set();
+  fetched.value = new Set();
+  revealing.value = null;
+}
+
+function isShown(kind: HostSecretKind): boolean {
+  return shown.value.has(kind);
+}
+
+/**
+ * Unmasks one secret field, fetching the stored value the first time.
+ *
+ * A stored secret is not in the form until it is asked for, so the first
+ * reveal pulls it out of the credential store and drops it into the input;
+ * from there it edits like anything else the operator typed. Whatever is
+ * already in the field wins — a half-typed replacement must not be lost.
+ */
+async function toggleReveal(kind: HostSecretKind): Promise<void> {
+  const next = new Set(shown.value);
+  if (next.has(kind)) {
+    next.delete(kind);
+    shown.value = next;
+    return;
+  }
+  next.add(kind);
+  shown.value = next;
+
+  const host = props.host;
+  const field = kind === "login" ? secret : sudoSecret;
+  const stored = kind === "login" ? host?.hasSecret : host?.hasSudoSecret;
+  if (host === null || stored !== true || field.value !== "" || fetched.value.has(kind)) {
+    return;
+  }
+  revealing.value = kind;
+  failure.value = null;
+  try {
+    const result = await api.revealHostSecret({ hostId: host.id, kind });
+    fetched.value = new Set(fetched.value).add(kind);
+    field.value = result.secret ?? "";
+  } catch (caught) {
+    failure.value = toDaemonError(caught);
+  } finally {
+    revealing.value = null;
+  }
 }
 
 /* Only on the way in; resetting on close would blank fields mid-fade. */
@@ -359,16 +408,25 @@ async function submit(): Promise<void> {
 
         <div class="field">
           <label for="host-secret">{{ secretLabel }}</label>
-          <input
-            id="host-secret"
-            v-model="secret"
-            class="input"
-            type="password"
-            autocomplete="new-password"
-            :placeholder="isEdit && host?.hasSecret ? '留空保持不变' : ''"
-            :aria-invalid="errorFor('secret') !== null"
-            aria-describedby="host-secret-hint"
-          />
+          <div class="secret-field">
+            <input
+              id="host-secret"
+              v-model="secret"
+              class="input"
+              :type="isShown('login') ? 'text' : 'password'"
+              autocomplete="new-password"
+              :placeholder="isEdit && host?.hasSecret ? '留空保持不变' : ''"
+              :aria-invalid="errorFor('secret') !== null"
+              aria-describedby="host-secret-hint"
+            />
+            <SecretToggle
+              :shown="isShown('login')"
+              :revealing="revealing === 'login'"
+              :show-label="`显示${secretLabel}`"
+              :hide-label="`隐藏${secretLabel}`"
+              @toggle="toggleReveal('login')"
+            />
+          </div>
           <p v-if="errorFor('secret')" class="field-error">{{ errorFor("secret") }}</p>
           <p v-else id="host-secret-hint" class="field-hint">{{ secretHint }}</p>
           <label v-if="isEdit && host?.hasSecret" class="clear-secret">
@@ -379,17 +437,26 @@ async function submit(): Promise<void> {
 
         <div class="field">
           <label for="host-sudo-secret">sudo 密码</label>
-          <input
-            id="host-sudo-secret"
-            v-model="sudoSecret"
-            class="input"
-            type="password"
-            autocomplete="new-password"
-            :maxlength="MAX_SUDO_SECRET_CHARS"
-            :placeholder="isEdit && host?.hasSudoSecret ? '留空保持不变' : '可选'"
-            :aria-invalid="errorFor('sudoSecret') !== null"
-            aria-describedby="host-sudo-secret-hint"
-          />
+          <div class="secret-field">
+            <input
+              id="host-sudo-secret"
+              v-model="sudoSecret"
+              class="input"
+              :type="isShown('sudo') ? 'text' : 'password'"
+              autocomplete="new-password"
+              :maxlength="MAX_SUDO_SECRET_CHARS"
+              :placeholder="isEdit && host?.hasSudoSecret ? '留空保持不变' : '可选'"
+              :aria-invalid="errorFor('sudoSecret') !== null"
+              aria-describedby="host-sudo-secret-hint"
+            />
+            <SecretToggle
+              :shown="isShown('sudo')"
+              :revealing="revealing === 'sudo'"
+              show-label="显示 sudo 密码"
+              hide-label="隐藏 sudo 密码"
+              @toggle="toggleReveal('sudo')"
+            />
+          </div>
           <p v-if="errorFor('sudoSecret')" class="field-error">{{ errorFor("sudoSecret") }}</p>
           <p v-else id="host-sudo-secret-hint" class="field-hint">{{ sudoHint }}</p>
           <label v-if="isEdit && host?.hasSudoSecret" class="clear-secret">
@@ -491,6 +558,14 @@ async function submit(): Promise<void> {
 
 .pair:has(.port-field) {
   grid-template-columns: 1fr 120px;
+}
+
+.secret-field {
+  position: relative;
+}
+
+.secret-field .input {
+  padding-right: 36px;
 }
 
 .clear-secret {

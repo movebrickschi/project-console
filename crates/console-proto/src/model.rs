@@ -183,8 +183,18 @@ pub enum SshAuthMethod {
     PrivateKey,
 }
 
-/// A registered remote SSH host. Secrets never leave the daemon; the GUI only
-/// learns whether one is stored.
+/// Which of a host's stored secrets a request is about.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum HostSecretKind {
+    /// The SSH password or private-key passphrase.
+    Login,
+    /// The login user's sudo password.
+    Sudo,
+}
+
+/// A registered remote SSH host. Secrets leave the daemon only when the
+/// operator asks for one by name; the listing itself only says one is stored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Host {

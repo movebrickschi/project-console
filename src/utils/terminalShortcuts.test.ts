@@ -139,7 +139,10 @@ describe("bindTerminalShortcuts", () => {
     setSelection: (text: string) => void;
   }
 
-  function mount(current: TerminalShortcutSettings = settings()): Harness {
+  function mount(
+    current: TerminalShortcutSettings = settings(),
+    extra: { beforeKey?: (event: KeyboardEvent) => boolean } = {},
+  ): Harness {
     const host = document.createElement("div");
     document.body.appendChild(host);
     let selection = "hello";
@@ -175,6 +178,7 @@ describe("bindTerminalShortcuts", () => {
         return true;
       },
       readClipboard: async () => "pasted",
+      ...extra,
     });
     return {
       host,
@@ -240,6 +244,18 @@ describe("bindTerminalShortcuts", () => {
     expect(harness.keyHandler(event)).toBe(false);
     expect(harness.written).toEqual(["hello"]);
     expect(harness.selection).toBe("");
+    harness.dispose();
+    harness.host.remove();
+  });
+
+  it("lets beforeKey swallow a key before copy/paste bindings run", () => {
+    const harness = mount(settings(), {
+      beforeKey: (event) => event.key !== "Tab",
+    });
+    const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+    expect(harness.keyHandler(tab)).toBe(false);
+    const copy = new KeyboardEvent("keydown", { key: "c", code: "KeyC", ctrlKey: true });
+    expect(harness.keyHandler(copy)).toBe(true);
     harness.dispose();
     harness.host.remove();
   });

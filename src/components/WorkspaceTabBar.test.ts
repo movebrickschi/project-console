@@ -555,6 +555,7 @@ describe("WorkspaceTabBar palette", () => {
     expect(wrapper.text()).toContain("跟随界面");
     expect(wrapper.text()).toContain("Linux");
     expect(wrapper.text()).toContain("Welcome to Ubuntu");
+    expect(wrapper.text()).toContain("日志着色");
 
     const campbell = wrapper.findAll("button").find((button) => button.text().includes("Campbell"));
     await campbell?.trigger("click");
@@ -654,6 +655,7 @@ describe("WorkspaceTabBar shortcuts", () => {
 
     expect(wrapper.text()).toContain("终端快捷键");
     expect(wrapper.text()).toContain("选中即复制");
+    expect(wrapper.text()).toContain("命令补全");
     const copyOnSelect = wrapper.findAll("input[type='checkbox']").at(0);
     expect((copyOnSelect?.element as HTMLInputElement | undefined)?.checked).toBe(true);
   });

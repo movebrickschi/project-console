@@ -1,8 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 
 import { daemonErrorMessage, toDaemonError } from "../api/errors";
 import type { HostConnection, HostProcess, SshSessionInfo } from "../api/generated";
+import {
+  CONN_COLUMNS,
+  CONN_WIDTH_MIN,
+  INSPECT_COL_MAX_WIDTH,
+  INSPECT_FRAME_MIN_WIDTH,
+  INSPECT_RESIZE_EDGES,
+  INSPECT_RESIZE_STEP,
+  PROC_WIDTH_MIN,
+  useInspectConnWidths,
+  useInspectDialogFrame,
+  useInspectProcWidths,
+  type ConnWidthId,
+  type InspectResizeEdge,
+  type ProcWidthId,
+} from "../composables/inspectDialogLayout";
 import { useHostMonitorStore } from "../stores/hostMonitor";
 import { useNotifyChannelsStore } from "../stores/notifyChannels";
 import { useSftpStore } from "../stores/sftp";
@@ -63,7 +78,16 @@ const sortDir = ref<"asc" | "desc">("desc");
 const hidden = ref<Set<ProcCol>>(readHidden());
 let refreshTimer: number | null = null;
 
+const frame = reactive(useInspectDialogFrame());
+const procCols = reactive(useInspectProcWidths());
+const connCols = reactive(useInspectConnWidths());
+
 const visibleColumns = computed(() => COLUMNS.filter((column) => !hidden.value.has(column.id)));
+const procTableWidth = computed(() =>
+  procCols.sum(["check", ...visibleColumns.value.map((column) => column.id), "actions"]),
+);
+const connTableWidth = computed(() => connCols.sum(CONN_COLUMNS.map((column) => column.id)));
+const colResizing = computed(() => procCols.resizing !== null || connCols.resizing !== null);
 const asOfLabel = computed(() => formatAsOf(monitor.inspectAsOf));
 const filteredProcesses = computed(() =>
   sortProcesses(filterProcesses(monitor.processes, query.value), sortKey.value, sortDir.value),
@@ -111,7 +135,24 @@ watch([autoRefresh, currentTab], () => {
   }
 });
 
-onBeforeUnmount(stopAutoRefresh);
+watch(
+  () => props.open,
+  (open) => {
+    if (open) {
+      frame.place();
+    }
+  },
+  { immediate: true },
+);
+
+onMounted(() => {
+  window.addEventListener("resize", frame.clampInViewport);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", frame.clampInViewport);
+  stopAutoRefresh();
+});
 
 function readHidden(): Set<ProcCol> {
   try {
@@ -131,6 +172,174 @@ function readHidden(): Set<ProcCol> {
 
 function writeHidden(): void {
   window.localStorage.setItem(COLUMNS_KEY, JSON.stringify([...hidden.value]));
+}
+
+function capturePointer(event: PointerEvent): void {
+  const target = event.currentTarget;
+  if (!(target instanceof Element) || typeof target.setPointerCapture !== "function") {
+    return;
+  }
+  try {
+    target.setPointerCapture(event.pointerId);
+  } catch {
+    // happy-dom and some browsers refuse capture on a detached node.
+  }
+}
+
+function releasePointer(event: PointerEvent): void {
+  const target = event.currentTarget;
+  if (!(target instanceof Element) || typeof target.releasePointerCapture !== "function") {
+    return;
+  }
+  try {
+    if (typeof target.hasPointerCapture !== "function" || target.hasPointerCapture(event.pointerId)) {
+      target.releasePointerCapture(event.pointerId);
+    }
+  } catch {
+    // Capture is optional; the drag already ended.
+  }
+}
+
+function onFrameDown(edge: InspectResizeEdge, event: PointerEvent): void {
+  if (event.button !== 0) {
+    return;
+  }
+  capturePointer(event);
+  frame.beginResize(edge, event.clientX, event.clientY);
+  event.preventDefault();
+}
+
+function onFrameMove(event: PointerEvent): void {
+  if (!frame.resizing) {
+    return;
+  }
+  frame.moveResize(event.clientX, event.clientY);
+}
+
+function onFrameUp(event: PointerEvent): void {
+  if (!frame.resizing) {
+    return;
+  }
+  releasePointer(event);
+  frame.endResize();
+}
+
+function onFrameKey(event: KeyboardEvent): void {
+  switch (event.key) {
+    case "ArrowRight":
+      frame.resizeBy(INSPECT_RESIZE_STEP, 0);
+      break;
+    case "ArrowLeft":
+      frame.resizeBy(-INSPECT_RESIZE_STEP, 0);
+      break;
+    case "ArrowDown":
+      frame.resizeBy(0, INSPECT_RESIZE_STEP);
+      break;
+    case "ArrowUp":
+      frame.resizeBy(0, -INSPECT_RESIZE_STEP);
+      break;
+    case "Home":
+      frame.reset();
+      break;
+    case "End":
+      frame.resizeBy(window.innerWidth, window.innerHeight);
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+}
+
+function frameResizeLabel(edge: InspectResizeEdge): string {
+  if (edge === "e" || edge === "w") {
+    return "调整窗口宽度";
+  }
+  if (edge === "n" || edge === "s") {
+    return "调整窗口高度";
+  }
+  return "调整窗口大小";
+}
+
+function onProcColDown(id: ProcWidthId, event: PointerEvent): void {
+  if (event.button !== 0) {
+    return;
+  }
+  capturePointer(event);
+  procCols.beginResize(id, event.clientX);
+  event.preventDefault();
+}
+
+function onConnColDown(id: ConnWidthId, event: PointerEvent): void {
+  if (event.button !== 0) {
+    return;
+  }
+  capturePointer(event);
+  connCols.beginResize(id, event.clientX);
+  event.preventDefault();
+}
+
+function onProcColMove(event: PointerEvent): void {
+  if (procCols.resizing === null) {
+    return;
+  }
+  procCols.moveResize(event.clientX);
+}
+
+function onConnColMove(event: PointerEvent): void {
+  if (connCols.resizing === null) {
+    return;
+  }
+  connCols.moveResize(event.clientX);
+}
+
+function onProcColUp(event: PointerEvent): void {
+  if (procCols.resizing === null) {
+    return;
+  }
+  releasePointer(event);
+  procCols.endResize();
+}
+
+function onConnColUp(event: PointerEvent): void {
+  if (connCols.resizing === null) {
+    return;
+  }
+  releasePointer(event);
+  connCols.endResize();
+}
+
+function onProcColKey(id: ProcWidthId, event: KeyboardEvent): void {
+  switch (event.key) {
+    case "ArrowLeft":
+      procCols.resizeBy(id, -INSPECT_RESIZE_STEP);
+      break;
+    case "ArrowRight":
+      procCols.resizeBy(id, INSPECT_RESIZE_STEP);
+      break;
+    case "Home":
+      procCols.reset(id);
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+}
+
+function onConnColKey(id: ConnWidthId, event: KeyboardEvent): void {
+  switch (event.key) {
+    case "ArrowLeft":
+      connCols.resizeBy(id, -INSPECT_RESIZE_STEP);
+      break;
+    case "ArrowRight":
+      connCols.resizeBy(id, INSPECT_RESIZE_STEP);
+      break;
+    case "Home":
+      connCols.reset(id);
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
 }
 
 function toggleColumn(id: ProcCol): void {
@@ -562,13 +771,21 @@ function filterConnections(
 <template>
   <Teleport to="body">
     <Transition name="dialog">
-      <div v-if="open" class="overlay" @click.self="emit('close')">
+      <div
+        v-if="open"
+        class="overlay"
+        :class="{ 'is-resizing': frame.resizing || colResizing }"
+        @click.self="emit('close')"
+      >
         <section
           class="dialog card inspect"
+          :class="{ 'inspect--resizing': frame.resizing, 'inspect--col-resizing': colResizing }"
+          :style="frame.style"
           role="dialog"
           aria-modal="true"
           :aria-label="`「${session.hostName}」的进程与端口`"
         >
+          <div class="inspect-body">
           <header class="chrome">
             <input
               v-model="query"
@@ -652,8 +869,21 @@ function filterConnections(
           </p>
 
           <div class="workspace">
-          <div class="table-wrap scroll-y">
-            <table v-if="currentTab === 'processes'" class="proc-table">
+          <div class="table-wrap">
+            <table
+              v-if="currentTab === 'processes'"
+              class="proc-table"
+              :style="{ width: `${procTableWidth}px` }"
+            >
+              <colgroup>
+                <col :style="{ width: `${procCols.widths.check}px` }" />
+                <col
+                  v-for="column in visibleColumns"
+                  :key="column.id"
+                  :style="{ width: `${procCols.widths[column.id]}px` }"
+                />
+                <col :style="{ width: `${procCols.widths.actions}px` }" />
+              </colgroup>
               <thead>
                 <tr>
                   <th class="check-col">
@@ -663,6 +893,23 @@ function filterConnections(
                       :aria-label="'全选进程'"
                       @change="toggleAll"
                     />
+                    <span
+                      class="col-resizer"
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="调整选择列宽"
+                      :aria-valuenow="procCols.widths.check"
+                      :aria-valuemin="PROC_WIDTH_MIN.check"
+                      :aria-valuemax="INSPECT_COL_MAX_WIDTH"
+                      tabindex="0"
+                      @pointerdown.stop="onProcColDown('check', $event)"
+                      @pointermove="onProcColMove"
+                      @pointerup="onProcColUp"
+                      @pointercancel="onProcColUp"
+                      @click.stop
+                      @dblclick.stop="procCols.reset('check')"
+                      @keydown="onProcColKey('check', $event)"
+                    />
                   </th>
                   <th
                     v-for="column in visibleColumns"
@@ -670,8 +917,27 @@ function filterConnections(
                     :class="{ 'is-sorted': sortKey === column.id, cmd: column.id === 'command' }"
                     @click="toggleSort(column.id)"
                   >
-                    {{ column.label }}
-                    <span class="sort">{{ sortMark(column.id) }}</span>
+                    <span class="th-label">
+                      {{ column.label }}
+                      <span class="sort">{{ sortMark(column.id) }}</span>
+                    </span>
+                    <span
+                      class="col-resizer"
+                      role="separator"
+                      aria-orientation="vertical"
+                      :aria-label="`调整「${column.label}」列宽`"
+                      :aria-valuenow="procCols.widths[column.id]"
+                      :aria-valuemin="PROC_WIDTH_MIN[column.id]"
+                      :aria-valuemax="INSPECT_COL_MAX_WIDTH"
+                      tabindex="0"
+                      @pointerdown.stop="onProcColDown(column.id, $event)"
+                      @pointermove="onProcColMove"
+                      @pointerup="onProcColUp"
+                      @pointercancel="onProcColUp"
+                      @click.stop
+                      @dblclick.stop="procCols.reset(column.id)"
+                      @keydown="onProcColKey(column.id, $event)"
+                    />
                   </th>
                   <th class="actions-col">
                     <div class="actions-head">
@@ -692,6 +958,23 @@ function filterConnections(
                         </label>
                       </MenuButton>
                     </div>
+                    <span
+                      class="col-resizer"
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="调整操作列宽"
+                      :aria-valuenow="procCols.widths.actions"
+                      :aria-valuemin="PROC_WIDTH_MIN.actions"
+                      :aria-valuemax="INSPECT_COL_MAX_WIDTH"
+                      tabindex="0"
+                      @pointerdown.stop="onProcColDown('actions', $event)"
+                      @pointermove="onProcColMove"
+                      @pointerup="onProcColUp"
+                      @pointercancel="onProcColUp"
+                      @click.stop
+                      @dblclick.stop="procCols.reset('actions')"
+                      @keydown="onProcColKey('actions', $event)"
+                    />
                   </th>
                 </tr>
               </thead>
@@ -755,15 +1038,36 @@ function filterConnections(
                 只看 {{ socketFocusLabel }} 谁在听、谁连上来了
                 <button type="button" class="act" @click="showAllSockets">显示这台机器全部连接</button>
               </p>
-              <table class="proc-table">
+              <table class="proc-table" :style="{ width: `${connTableWidth}px` }">
+                <colgroup>
+                  <col
+                    v-for="column in CONN_COLUMNS"
+                    :key="column.id"
+                    :style="{ width: `${connCols.widths[column.id]}px` }"
+                  />
+                </colgroup>
                 <thead>
                   <tr>
-                    <th>协议</th>
-                    <th>本机地址</th>
-                    <th>对方地址</th>
-                    <th>状态</th>
-                    <th>PID</th>
-                    <th>进程</th>
+                    <th v-for="column in CONN_COLUMNS" :key="column.id">
+                      <span class="th-label">{{ column.label }}</span>
+                      <span
+                        class="col-resizer"
+                        role="separator"
+                        aria-orientation="vertical"
+                        :aria-label="`调整「${column.label}」列宽`"
+                        :aria-valuenow="connCols.widths[column.id]"
+                        :aria-valuemin="CONN_WIDTH_MIN[column.id]"
+                        :aria-valuemax="INSPECT_COL_MAX_WIDTH"
+                        tabindex="0"
+                        @pointerdown.stop="onConnColDown(column.id, $event)"
+                        @pointermove="onConnColMove"
+                        @pointerup="onConnColUp"
+                        @pointercancel="onConnColUp"
+                        @click.stop
+                        @dblclick.stop="connCols.reset(column.id)"
+                        @keydown="onConnColKey(column.id, $event)"
+                      />
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -823,6 +1127,26 @@ function filterConnections(
             @show-connections="showConnections"
           />
           </div>
+          </div>
+          <div
+            v-for="edge in INSPECT_RESIZE_EDGES"
+            :key="edge"
+            class="win-resizer"
+            :data-edge="edge"
+            role="separator"
+            :aria-orientation="edge === 'n' || edge === 's' ? 'horizontal' : 'vertical'"
+            :aria-label="frameResizeLabel(edge)"
+            :aria-valuenow="edge === 'se' ? frame.width : undefined"
+            :aria-valuemin="edge === 'se' ? INSPECT_FRAME_MIN_WIDTH : undefined"
+            :tabindex="edge === 'se' ? 0 : -1"
+            @pointerdown.stop="onFrameDown(edge, $event)"
+            @pointermove="onFrameMove"
+            @pointerup="onFrameUp"
+            @pointercancel="onFrameUp"
+            @click.stop
+            @dblclick.stop="edge === 'se' ? frame.reset() : undefined"
+            @keydown="onFrameKey"
+          />
         </section>
       </div>
     </Transition>
@@ -861,18 +1185,28 @@ function filterConnections(
   position: fixed;
   inset: 0;
   z-index: 50;
-  display: grid;
-  place-items: center;
-  padding: var(--space-3);
   background: var(--overlay);
 }
 
+.overlay.is-resizing,
+.inspect--resizing,
+.inspect--col-resizing {
+  user-select: none;
+}
+
 .inspect {
-  width: min(1180px, calc(100vw - 24px));
-  height: min(720px, calc(100vh - 24px));
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.inspect-body {
   display: grid;
+  flex: 1;
   grid-template-rows: auto auto auto minmax(0, 1fr);
   gap: var(--space-2);
+  min-height: 0;
   padding: var(--space-3);
   overflow: hidden;
 }
@@ -985,6 +1319,8 @@ function filterConnections(
 
 .table-wrap {
   min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
   border-radius: var(--radius-sm);
   background: var(--surface-code);
 }
@@ -1015,7 +1351,7 @@ function filterConnections(
 }
 
 .proc-table {
-  width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
 }
@@ -1029,11 +1365,17 @@ function filterConnections(
   white-space: nowrap;
 }
 
+.proc-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .proc-table th {
   position: sticky;
   top: 0;
   /* Above sticky action cells so the column picker is not covered by 结束. */
   z-index: 3;
+  overflow: visible;
   color: var(--text-muted);
   background: var(--surface-code);
   font-size: 11px;
@@ -1041,6 +1383,17 @@ function filterConnections(
   letter-spacing: 0.04em;
   cursor: pointer;
   user-select: none;
+}
+
+.th-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.socket-pane .proc-table th,
+.proc-table th.check-col {
+  cursor: default;
 }
 
 .proc-table th.is-sorted {
@@ -1063,18 +1416,10 @@ function filterConnections(
   width: 36px;
 }
 
-.cmd {
-  max-width: 420px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
+.cmd,
 .name {
-  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .name-primary {
@@ -1133,6 +1478,7 @@ function filterConnections(
   position: sticky;
   right: 0;
   z-index: 1;
+  overflow: visible;
   background: var(--surface-code);
   text-align: right;
   white-space: nowrap;
@@ -1175,5 +1521,116 @@ function filterConnections(
 .error {
   color: var(--state-error);
   font-size: 12px;
+}
+
+.col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  z-index: 5;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.col-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--transition);
+}
+
+.col-resizer:hover::after,
+.col-resizer:focus-visible::after,
+.inspect--col-resizing .col-resizer:focus::after {
+  opacity: 1;
+}
+
+.win-resizer {
+  position: absolute;
+  z-index: 6;
+  touch-action: none;
+}
+
+.win-resizer[data-edge="n"],
+.win-resizer[data-edge="s"] {
+  left: 10px;
+  right: 10px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.win-resizer[data-edge="n"] {
+  top: -3px;
+}
+
+.win-resizer[data-edge="s"] {
+  bottom: -3px;
+}
+
+.win-resizer[data-edge="e"],
+.win-resizer[data-edge="w"] {
+  top: 10px;
+  bottom: 10px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.win-resizer[data-edge="e"] {
+  right: -3px;
+}
+
+.win-resizer[data-edge="w"] {
+  left: -3px;
+}
+
+.win-resizer[data-edge="ne"],
+.win-resizer[data-edge="nw"],
+.win-resizer[data-edge="se"],
+.win-resizer[data-edge="sw"] {
+  width: 14px;
+  height: 14px;
+}
+
+.win-resizer[data-edge="ne"] {
+  top: -3px;
+  right: -3px;
+  cursor: nesw-resize;
+}
+
+.win-resizer[data-edge="nw"] {
+  top: -3px;
+  left: -3px;
+  cursor: nwse-resize;
+}
+
+.win-resizer[data-edge="se"] {
+  right: -3px;
+  bottom: -3px;
+  cursor: nwse-resize;
+}
+
+.win-resizer[data-edge="sw"] {
+  bottom: -3px;
+  left: -3px;
+  cursor: nesw-resize;
+}
+
+.win-resizer[data-edge="se"]::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--text-muted);
+  border-bottom: 2px solid var(--text-muted);
+  opacity: 0.55;
 }
 </style>

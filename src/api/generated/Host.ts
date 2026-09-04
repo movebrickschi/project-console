@@ -4,8 +4,8 @@ import type { SshAuthMethod } from "./SshAuthMethod";
 import type { UtcTimestamp } from "./UtcTimestamp";
 
 /**
- * A registered remote SSH host. Secrets never leave the daemon; the GUI only
- * learns whether one is stored.
+ * A registered remote SSH host. Secrets leave the daemon only when the
+ * operator asks for one by name; the listing itself only says one is stored.
  */
 export type Host = { id: HostId, name: string, address: string, port: number, username: string, authMethod: SshAuthMethod, privateKeyPath: string | null, group: string, tags: Array<string>, 
 /**

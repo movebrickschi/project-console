@@ -165,6 +165,11 @@ export interface TerminalShortcutBindings {
   readClipboard: () => Promise<string | null>;
   /** The clipboard yielded no text, so nothing was pasted. */
   onPasteFailed?: () => void;
+  /**
+   * Runs first. Return false to swallow the key before copy/paste bindings
+   * and xterm see it — used by the in-terminal complete overlay.
+   */
+  beforeKey?: (event: KeyboardEvent) => boolean;
 }
 
 /**
@@ -205,6 +210,9 @@ export function bindTerminalShortcuts(
   });
 
   terminal.attachCustomKeyEventHandler((event) => {
+    if (bindings.beforeKey?.(event) === false) {
+      return false;
+    }
     if (event.type !== "keydown") {
       return true;
     }

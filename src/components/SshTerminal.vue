@@ -8,38 +8,46 @@ import "../styles/xterm-palette.css";
 
 import type { SshSessionInfo } from "../api/generated";
 import { readLocalImage } from "../api/client";
+import { useTerminalComplete } from "../composables/terminalComplete";
 import { readCssVar, useXtermPalette } from "../composables/xtermPalette";
+import { LogColorizeStream } from "../utils/logColorize";
 import { toXtermTheme } from "../utils/terminalPalette";
 import { useSettingsStore } from "../stores/settings";
 import { useSshSessionsStore } from "../stores/sshSessions";
+import { useTerminalPaletteStore } from "../stores/terminalPalette";
 import { useTerminalShortcutsStore } from "../stores/terminalShortcuts";
 import { useUiStore } from "../stores/ui";
 import { readClipboard, writeClipboard } from "../utils/clipboard";
 import { bindTerminalShortcuts } from "../utils/terminalShortcuts";
+import TerminalCompletePopup from "./TerminalCompletePopup.vue";
 
 const RESIZE_DEBOUNCE_MS = 150;
 
 const props = defineProps<{ session: SshSessionInfo; active: boolean }>();
 
 const sshSessions = useSshSessionsStore();
+const palettes = useTerminalPaletteStore();
 const shortcuts = useTerminalShortcutsStore();
 const settings = useSettingsStore();
 const ui = useUiStore();
 const backgroundUrl = ref<string | null>(null);
 
+const wrap = ref<HTMLElement | null>(null);
 const container = ref<HTMLElement | null>(null);
 
 let terminal: Terminal | null = null;
 let fit: FitAddon | null = null;
 let disposeSink: (() => void) | null = null;
 let disposeShortcuts: (() => void) | null = null;
+let disposeComplete: (() => void) | null = null;
+let colorizer: LogColorizeStream | null = null;
 let observer: ResizeObserver | null = null;
 let resizeTimer: number | null = null;
 
 const { paletteStyle, paint, resolvedPalette } = useXtermPalette({
   scope: "remote",
   getTerminal: () => terminal,
-  getHost: () => container.value,
+  getHost: () => wrap.value,
   transparentBackground: () => backgroundUrl.value !== null,
 });
 
@@ -89,9 +97,25 @@ function syncSize(): void {
   }, RESIZE_DEBOUNCE_MS);
 }
 
+const complete = useTerminalComplete({
+  session: () => props.session,
+  active: () => props.active,
+  cwd: () => sshSessions.cwdOf(props.session.id),
+  send: (data) => {
+    void sshSessions.sendInput(props.session.id, data);
+  },
+});
+const completeOpen = complete.open;
+const completeItems = complete.items;
+const completeSelected = complete.selected;
+const completeCursor = complete.cursor;
+const completeHostSize = complete.hostSize;
+const completeSettingsOpen = complete.settingsOpen;
+
 onMounted(() => {
   const host = container.value;
-  if (host === null) {
+  const frame = wrap.value;
+  if (host === null || frame === null) {
     return;
   }
   terminal = new Terminal({
@@ -108,19 +132,28 @@ onMounted(() => {
   terminal.loadAddon(fit);
   terminal.open(host);
   paint();
+  disposeComplete = complete.attach(terminal, frame, host);
   disposeShortcuts = bindTerminalShortcuts(terminal, host, {
     settings: () => shortcuts.settings,
     writeClipboard,
     readClipboard,
     onPasteFailed: () => ui.notify("info", "剪贴板里没有可粘贴的文本"),
+    beforeKey: (event) => complete.handleKey(event),
   });
   syncSize();
 
+  colorizer = new LogColorizeStream(
+    (data) => {
+      terminal?.write(data);
+    },
+    { enabled: () => palettes.settingsOf("remote").colorizeLogs !== false },
+  );
   // Replays daemon-side scrollback, then streams live output.
   disposeSink = sshSessions.registerSink(props.session.id, (bytes) => {
-    terminal?.write(bytes);
+    colorizer?.writeBytes(bytes);
   });
   terminal.onData((data) => {
+    complete.handleData(data);
     void sshSessions.sendInput(props.session.id, data);
   });
   // 远端 shell 改标题（通常携带当前目录）时记下来，喂给「文件管理」入口。
@@ -166,8 +199,11 @@ onBeforeUnmount(() => {
     window.clearTimeout(resizeTimer);
   }
   observer?.disconnect();
+  disposeComplete?.();
   disposeShortcuts?.();
   disposeSink?.();
+  colorizer?.dispose();
+  colorizer = null;
   terminal?.dispose();
   terminal = null;
 });
@@ -175,11 +211,24 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    ref="container"
+    ref="wrap"
     class="terminal-host"
     :class="{ 'terminal-host--backdrop': backgroundUrl !== null }"
     :style="hostStyle"
-  ></div>
+  >
+    <div ref="container" class="terminal-surface"></div>
+    <TerminalCompletePopup
+      v-if="completeOpen"
+      :items="completeItems"
+      :selected="completeSelected"
+      :cursor="completeCursor"
+      :host-size="completeHostSize"
+      :settings-open="completeSettingsOpen"
+      @accept="complete.accept($event)"
+      @hover="complete.hover($event)"
+      @toggle-settings="complete.toggleSettings()"
+    />
+  </div>
 </template>
 
 <style scoped>
@@ -187,9 +236,17 @@ onBeforeUnmount(() => {
   position: relative;
   height: 100%;
   min-height: 0;
-  padding: var(--space-2) var(--space-3);
+  overflow: visible;
   background: var(--xt-bg, var(--surface-code));
   color: var(--xt-fg, var(--text-default));
+}
+
+.terminal-surface {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  min-height: 0;
+  padding: var(--space-2) var(--space-3);
 }
 
 .terminal-host--backdrop {

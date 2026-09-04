@@ -221,6 +221,45 @@ describe("HostsView", () => {
     expect(updated[0]).toMatchObject({ hostId: "host-1", sudoSecret: null, clearSudoSecret: true });
   });
 
+  it("reveals the stored password and sudo password on demand", async () => {
+    const fixtures = setup([sampleHost({ hasSecret: true, hasSudoSecret: true })]);
+    fixtures.host.setHandlers({
+      "hosts.revealSecret": (params: { hostId: string; kind: "login" | "sudo" }) => ({
+        secret: params.kind === "login" ? "l0gin pa$$" : "sud0 pa$$",
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+
+    const editButton = wrapper.findAll("button").find((button) => button.text() === "编辑");
+    await editButton?.trigger("click");
+    await flushPromises();
+
+    const reveal = wrapper
+      .findAll("button")
+      .find((button) => button.attributes("aria-label") === "显示密码");
+    await reveal?.trigger("click");
+    await flushPromises();
+
+    const secretInput = wrapper.get("#host-secret");
+    expect(secretInput.attributes("type")).toBe("text");
+    expect((secretInput.element as HTMLInputElement).value).toBe("l0gin pa$$");
+
+    const revealSudo = wrapper
+      .findAll("button")
+      .find((button) => button.attributes("aria-label") === "显示 sudo 密码");
+    await revealSudo?.trigger("click");
+    await flushPromises();
+
+    const sudoInput = wrapper.get("#host-sudo-secret");
+    expect(sudoInput.attributes("type")).toBe("text");
+    expect((sudoInput.element as HTMLInputElement).value).toBe("sud0 pa$$");
+
+    // Hiding masks the field again without dropping what is in it.
+    await reveal?.trigger("click");
+    expect(wrapper.get("#host-secret").attributes("type")).toBe("password");
+    expect((wrapper.get("#host-secret").element as HTMLInputElement).value).toBe("l0gin pa$$");
+  });
+
   it("opens a session and navigates to the terminal view", async () => {
     const fixtures = setup([sampleHost()]);
     const router = testRouter();

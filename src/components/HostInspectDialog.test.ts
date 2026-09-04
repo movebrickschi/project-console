@@ -1,7 +1,14 @@
-import { flushPromises, mount } from "@vue/test-utils";
+import { DOMWrapper, flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { ErrorCode, type HostProcess, type NotifyChannel } from "../api/generated";
+import {
+  INSPECT_FRAME_DEFAULT_HEIGHT,
+  INSPECT_FRAME_DEFAULT_WIDTH,
+  INSPECT_FRAME_KEY,
+  INSPECT_PROC_WIDTHS_KEY,
+  PROC_WIDTH_DEFAULTS,
+} from "../composables/inspectDialogLayout";
 import {
   installFakeHost,
   sampleNotifyChannel,
@@ -848,5 +855,69 @@ describe("HostInspectDialog process alerts", () => {
     expect(pane.textContent).toContain("运维群");
     expect(pane.querySelector("#watch-channel")).toBeNull();
     expect(paneButton(pane, "关闭异常通知")).toBeDefined();
+  });
+});
+
+describe("HostInspectDialog resize", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.body.innerHTML = "";
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 });
+  });
+
+  it("opens at the default size with window and column drag handles", async () => {
+    setup();
+    await mountDialog();
+    const dialog = queryDialog<HTMLElement>(".inspect");
+    expect(dialog.style.width).toBe(`${INSPECT_FRAME_DEFAULT_WIDTH}px`);
+    expect(dialog.style.height).toBe(`${INSPECT_FRAME_DEFAULT_HEIGHT}px`);
+    expect(document.body.querySelector('[data-edge="se"]')).not.toBeNull();
+    expect(document.body.querySelector('[aria-label="调整「名称」列宽"]')).not.toBeNull();
+  });
+
+  it("follows a south-east drag and remembers the window size", async () => {
+    setup();
+    await mountDialog();
+    const handle = new DOMWrapper(queryDialog<HTMLElement>('[data-edge="se"]'));
+    const dialog = queryDialog<HTMLElement>(".inspect");
+
+    await handle.trigger("pointerdown", { button: 0, clientX: 1400, clientY: 860, pointerId: 1 });
+    await handle.trigger("pointermove", { clientX: 1500, clientY: 900, pointerId: 1 });
+    expect(dialog.style.width).toBe(`${INSPECT_FRAME_DEFAULT_WIDTH + 100}px`);
+    expect(dialog.style.height).toBe(`${INSPECT_FRAME_DEFAULT_HEIGHT + 40}px`);
+
+    await handle.trigger("pointerup", { clientX: 1500, clientY: 900, pointerId: 1 });
+    expect(JSON.parse(window.localStorage.getItem(INSPECT_FRAME_KEY) ?? "{}")).toEqual({
+      width: INSPECT_FRAME_DEFAULT_WIDTH + 100,
+      height: INSPECT_FRAME_DEFAULT_HEIGHT + 40,
+    });
+  });
+
+  it("widens a column from its header handle and remembers the width", async () => {
+    setup();
+    await mountDialog();
+    const handle = new DOMWrapper(queryDialog<HTMLElement>('[aria-label="调整「名称」列宽"]'));
+    const table = queryDialog<HTMLElement>(".proc-table");
+    const startWidth = Number.parseInt(table.style.width, 10);
+
+    await handle.trigger("pointerdown", { button: 0, clientX: 200, pointerId: 1 });
+    await handle.trigger("pointermove", { clientX: 280, pointerId: 1 });
+    expect(Number.parseInt(table.style.width, 10)).toBe(startWidth + 80);
+    expect(handle.attributes("aria-valuenow")).toBe(String(PROC_WIDTH_DEFAULTS.name + 80));
+
+    await handle.trigger("pointerup", { clientX: 280, pointerId: 1 });
+    expect(JSON.parse(window.localStorage.getItem(INSPECT_PROC_WIDTHS_KEY) ?? "{}").name).toBe(
+      PROC_WIDTH_DEFAULTS.name + 80,
+    );
+  });
+
+  it("restores a remembered window size on open", async () => {
+    window.localStorage.setItem(INSPECT_FRAME_KEY, JSON.stringify({ width: 880, height: 520 }));
+    setup();
+    await mountDialog();
+    const dialog = queryDialog<HTMLElement>(".inspect");
+    expect(dialog.style.width).toBe("880px");
+    expect(dialog.style.height).toBe("520px");
   });
 });

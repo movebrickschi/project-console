@@ -8,12 +8,12 @@ use ts_rs::TS;
 use crate::{
     Command, CommandId, DaemonInfo, EventTopic, ExecutionMode, Host, HostConnection,
     HostContainerDetails, HostId, HostLogSource, HostMonitorSnapshot, HostProcess,
-    HostProcessDetails, LogEntry, LogGap, NotifyChannel, NotifyChannelId, ProcessWatch,
-    ProcessWatchId, Project, ProjectArchiveFilter, ProjectId, ProjectSort, RemotePathEntry,
-    RestartPolicy, Run, RunId, SessionId, Settings, SftpEntry, SftpSessionId, SftpSessionInfo,
-    SftpTransfer, ShellDataChunk, ShellSessionId, ShellSessionInfo, SshAuthMethod, SshDataChunk,
-    SshSessionId, SshSessionInfo, SubscriptionId, TerminalHistoryEntry, TerminalHistoryKind,
-    UtcTimestamp,
+    HostProcessDetails, HostSecretKind, LogEntry, LogGap, NotifyChannel, NotifyChannelId,
+    ProcessWatch, ProcessWatchId, Project, ProjectArchiveFilter, ProjectId, ProjectSort,
+    RemotePathEntry, RestartPolicy, Run, RunId, SessionId, Settings, SftpEntry, SftpSessionId,
+    SftpSessionInfo, SftpTransfer, ShellDataChunk, ShellSessionId, ShellSessionInfo, SshAuthMethod,
+    SshDataChunk, SshSessionId, SshSessionInfo, SubscriptionId, TerminalHistoryEntry,
+    TerminalHistoryKind, UtcTimestamp,
 };
 
 /// Every RPC method supported by protocol version 1.
@@ -79,6 +79,8 @@ pub enum RpcMethod {
     HostsDelete,
     #[serde(rename = "hosts.forgetKey")]
     HostsForgetKey,
+    #[serde(rename = "hosts.revealSecret")]
+    HostsRevealSecret,
     #[serde(rename = "ssh.open")]
     SshOpen,
     #[serde(rename = "ssh.write")]
@@ -186,7 +188,7 @@ pub enum RpcMethod {
 }
 
 impl RpcMethod {
-    pub const ALL: [Self; 82] = [
+    pub const ALL: [Self; 83] = [
         Self::SystemHello,
         Self::SystemPing,
         Self::SystemInfo,
@@ -217,6 +219,7 @@ impl RpcMethod {
         Self::HostsUpdate,
         Self::HostsDelete,
         Self::HostsForgetKey,
+        Self::HostsRevealSecret,
         Self::SshOpen,
         Self::SshWrite,
         Self::SshResize,
@@ -304,6 +307,7 @@ impl RpcMethod {
             Self::HostsUpdate => "hosts.update",
             Self::HostsDelete => "hosts.delete",
             Self::HostsForgetKey => "hosts.forgetKey",
+            Self::HostsRevealSecret => "hosts.revealSecret",
             Self::SshOpen => "ssh.open",
             Self::SshWrite => "ssh.write",
             Self::SshResize => "ssh.resize",
@@ -786,6 +790,25 @@ pub struct ForgetHostKeyParams {
 pub struct ForgetHostKeyResult {
     /// False when nothing was recorded for the endpoint in the first place.
     pub forgotten: bool,
+}
+
+/// Reads back one stored host secret in the clear.
+///
+/// The operator typed the password into this machine in the first place and
+/// can read it out of the OS credential store by hand; refusing to show it
+/// only costs them the password when they need it to log in some other way.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealHostSecretParams {
+    pub host_id: HostId,
+    pub kind: HostSecretKind,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealHostSecretResult {
+    /// `None` when nothing is stored for that host and kind.
+    pub secret: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]

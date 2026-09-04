@@ -2,7 +2,7 @@
 
 use console_proto::{
     CreateHostParams, DeleteHostParams, ErrorCode, ForgetHostKeyParams, HostResult,
-    ListHostsParams, RpcError, RpcMethod, UpdateHostParams,
+    ListHostsParams, RevealHostSecretParams, RpcError, RpcMethod, UpdateHostParams,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -53,6 +53,10 @@ pub(crate) async fn dispatch(
         RpcMethod::HostsForgetKey => {
             let params: ForgetHostKeyParams = parse(params)?;
             serialize(service.forget_key(params).await.map_err(map_error)?)
+        }
+        RpcMethod::HostsRevealSecret => {
+            let params: RevealHostSecretParams = parse(params)?;
+            serialize(service.reveal_secret(params).await.map_err(map_error)?)
         }
         _ => Err(RpcError::new(
             ErrorCode::MethodNotFound,

@@ -33,6 +33,7 @@ describe("parseTerminalPaletteSettings", () => {
     expect(parseTerminalPaletteSettings({ scheme: "unknown" })).toEqual({
       scheme: "app",
       custom: null,
+      colorizeLogs: true,
     });
   });
 
@@ -45,6 +46,13 @@ describe("parseTerminalPaletteSettings", () => {
     expect(parsed.custom?.background).toBe("#112233");
     expect(parsed.custom?.red).toBe("#FF0000");
     expect(parsed.custom?.green).toBe(NAMED_PALETTES.campbell.green);
+    expect(parsed.colorizeLogs).toBe(true);
+  });
+
+  it("keeps an explicit off switch for log colouring", () => {
+    expect(parseTerminalPaletteSettings({ scheme: "nord", colorizeLogs: false }).colorizeLogs).toBe(
+      false,
+    );
   });
 
   it("copies a legacy shared blob onto both workspaces", () => {

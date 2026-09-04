@@ -940,7 +940,8 @@ async fn dispatch_service(request: ParsedRequest, state: &ServerState) -> Dispat
         | RpcMethod::HostsCreate
         | RpcMethod::HostsUpdate
         | RpcMethod::HostsDelete
-        | RpcMethod::HostsForgetKey) => {
+        | RpcMethod::HostsForgetKey
+        | RpcMethod::HostsRevealSecret) => {
             match rpc::hosts::dispatch(method, params, &state.hosts, &state.ssh, &state.sftp).await
             {
                 Ok(result) => success(id, result),

@@ -81,6 +81,8 @@ import type {
   ResizeShellSessionParams,
   ResizeSshSessionParams,
   RestartRunParams,
+  RevealHostSecretParams,
+  RevealHostSecretResult,
   RpcMethod,
   RunResult,
   SetProjectPinnedParams,
@@ -278,6 +280,8 @@ export const api = {
   deleteHost: (params: DeleteHostParams) => rpc<DeleteResult>("hosts.delete", params),
   forgetHostKey: (params: ForgetHostKeyParams) =>
     rpc<ForgetHostKeyResult>("hosts.forgetKey", params),
+  revealHostSecret: (params: RevealHostSecretParams) =>
+    rpc<RevealHostSecretResult>("hosts.revealSecret", params),
 
   openSshSession: (params: OpenSshSessionParams) => rpc<SshSessionResult>("ssh.open", params),
   writeSshSession: (params: WriteSshSessionParams) => rpc<AckResult>("ssh.write", params),

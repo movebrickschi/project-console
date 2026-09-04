@@ -2,7 +2,8 @@
 
 use console_proto::{
     CreateHostParams, DeleteHostParams, DeleteResult, ForgetHostKeyParams, ForgetHostKeyResult,
-    Host, HostId, ListHostsParams, ListHostsResult, SshAuthMethod, UpdateHostParams,
+    Host, HostId, HostSecretKind, ListHostsParams, ListHostsResult, RevealHostSecretParams,
+    RevealHostSecretResult, SshAuthMethod, UpdateHostParams,
 };
 use thiserror::Error;
 use tracing::warn;
@@ -137,7 +138,9 @@ impl HostService {
         let host = self.repository.insert(host).await?;
         let stored = async {
             if let Some(secret) = secret {
-                self.secrets.set(&host.id, SecretKind::Login, secret).await?;
+                self.secrets
+                    .set(&host.id, SecretKind::Login, secret)
+                    .await?;
             }
             if let Some(secret) = sudo_secret {
                 self.secrets.set(&host.id, SecretKind::Sudo, secret).await?;
@@ -197,9 +200,7 @@ impl HostService {
             self.secrets.delete(&host.id, SecretKind::Sudo).await?;
             host.has_sudo_secret = false;
         } else if let Some(secret) = sudo_secret {
-            self.secrets
-                .set(&host.id, SecretKind::Sudo, secret)
-                .await?;
+            self.secrets.set(&host.id, SecretKind::Sudo, secret).await?;
             host.has_sudo_secret = true;
         }
 
@@ -233,6 +234,24 @@ impl HostService {
             return Err(HostServiceError::NotFound(params.host_id));
         }
         Ok(DeleteResult { deleted })
+    }
+
+    /// Reads one stored secret back out of the credential store.
+    pub(crate) async fn reveal_secret(
+        &self,
+        params: RevealHostSecretParams,
+    ) -> HostServiceResult<RevealHostSecretResult> {
+        let host = self
+            .repository
+            .get(&params.host_id)
+            .await?
+            .ok_or_else(|| HostServiceError::NotFound(params.host_id.clone()))?;
+        let kind = match params.kind {
+            HostSecretKind::Login => SecretKind::Login,
+            HostSecretKind::Sudo => SecretKind::Sudo,
+        };
+        let secret = self.secrets.get(&host.id, kind).await?;
+        Ok(RevealHostSecretResult { secret })
     }
 
     /// Retires the trust-on-first-use key recorded for a host's endpoint.
@@ -566,6 +585,19 @@ mod tests {
             validate_sudo_secret(Some("p@ss word".to_owned())).unwrap(),
             Some("p@ss word".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn refuses_to_reveal_a_secret_of_an_unknown_host() {
+        // Checked before the credential store is touched, so an id fished out
+        // of nowhere cannot be used to probe it.
+        let revealed = service()
+            .reveal_secret(RevealHostSecretParams {
+                host_id: HostId::new("missing"),
+                kind: HostSecretKind::Login,
+            })
+            .await;
+        assert!(matches!(revealed, Err(HostServiceError::NotFound(_))));
     }
 
     #[tokio::test]

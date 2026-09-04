@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from "vue";
 
+import { useTerminalCompleteStore } from "../stores/terminalComplete";
 import { useTerminalShortcutsStore } from "../stores/terminalShortcuts";
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
 const shortcuts = useTerminalShortcutsStore();
+const complete = useTerminalCompleteStore();
 
 function onKeydown(event: KeyboardEvent): void {
   if (!props.open || event.key !== "Escape") {
@@ -75,6 +77,27 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
             Ctrl+C 发送中断（退出当前命令）
           </label>
           <p class="field-hint">向远端发送 SIGINT。选中即复制开启时，不必占用 Ctrl+C 来复制。</p>
+        </fieldset>
+
+        <fieldset class="choice">
+          <legend>命令补全</legend>
+          <label class="checkbox">
+            <input v-model="complete.settings.enabled" type="checkbox" />
+            输入时在光标旁显示补全
+          </label>
+          <p class="field-hint">匹配本机历史、常见选项和远程路径。↑/↓ 选择，Tab 写入，Esc 关闭。</p>
+          <label class="checkbox">
+            <input v-model="complete.settings.history" type="checkbox" :disabled="!complete.settings.enabled" />
+            历史命令
+          </label>
+          <label class="checkbox">
+            <input v-model="complete.settings.flags" type="checkbox" :disabled="!complete.settings.enabled" />
+            选项与子命令
+          </label>
+          <label class="checkbox">
+            <input v-model="complete.settings.paths" type="checkbox" :disabled="!complete.settings.enabled" />
+            远程路径
+          </label>
         </fieldset>
 
         <div class="dialog-actions">

@@ -46,6 +46,8 @@ export type TerminalSchemeId = (typeof TERMINAL_SCHEME_IDS)[number];
 export interface TerminalPaletteSettings {
   scheme: TerminalSchemeId;
   custom: TerminalPalette | null;
+  /** Paint `tail` / structured logs with the 16 ANSI slots of this scheme. */
+  colorizeLogs: boolean;
 }
 
 /** Local PowerShell vs remote SSH; each workspace keeps its own scheme. */
@@ -61,17 +63,19 @@ export const TERMINAL_PALETTE_STORAGE_KEY = "console.terminal.palette";
 export const DEFAULT_TERMINAL_PALETTE_SETTINGS: TerminalPaletteSettings = {
   scheme: "app",
   custom: null,
+  colorizeLogs: true,
 };
 
 export const DEFAULT_TERMINAL_PALETTES_STATE: TerminalPalettesState = {
-  local: { scheme: "app", custom: null },
-  remote: { scheme: "app", custom: null },
+  local: { scheme: "app", custom: null, colorizeLogs: true },
+  remote: { scheme: "app", custom: null, colorizeLogs: true },
 };
 
 export function clonePaletteSettings(settings: TerminalPaletteSettings): TerminalPaletteSettings {
   return {
     scheme: settings.scheme,
     custom: settings.custom === null ? null : { ...settings.custom },
+    colorizeLogs: settings.colorizeLogs !== false,
   };
 }
 
@@ -522,7 +526,7 @@ export function parseTerminalPaletteSettings(raw: unknown): TerminalPaletteSetti
     source.custom === null || source.custom === undefined
       ? null
       : parsePalette(source.custom, NAMED_PALETTES.campbell);
-  return { scheme, custom };
+  return { scheme, custom, colorizeLogs: source.colorizeLogs !== false };
 }
 
 /**
@@ -548,7 +552,9 @@ export function schemeLabel(id: TerminalSchemeId): string {
   return TERMINAL_SCHEME_OPTIONS.find((option) => option.id === id)?.label ?? id;
 }
 
-export function paletteSummary(settings: TerminalPaletteSettings): string {
+export function paletteSummary(
+  settings: Pick<TerminalPaletteSettings, "scheme" | "custom">,
+): string {
   return schemeLabel(settings.scheme);
 }
 
@@ -623,7 +629,7 @@ export function namedPalette(id: Exclude<TerminalSchemeId, "app" | "custom">): T
 }
 
 export function resolvePalette(
-  settings: TerminalPaletteSettings,
+  settings: Pick<TerminalPaletteSettings, "scheme" | "custom">,
   options: ResolvePaletteOptions,
 ): TerminalPalette {
   if (settings.scheme === "custom") {

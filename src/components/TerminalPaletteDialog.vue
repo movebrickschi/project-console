@@ -29,8 +29,8 @@ function cssVar(name: string): string {
 const heading = computed(() => (props.scope === "local" ? "本地控制台配色" : "SSH 终端配色"));
 const lead = computed(() =>
   props.scope === "local"
-    ? "作用于侧栏「本地」控制台。SSH 终端的配色单独设置，互不影响。选一套方案立刻改默认文字、背景和光标。"
-    : "作用于这页的 SSH 终端。本地控制台的配色单独设置，互不影响。选一套方案立刻改默认文字、背景和光标；远端没有 ANSI 颜色码的提示符只会跟前景色走。",
+    ? "作用于侧栏「本地」控制台。SSH 终端的配色单独设置，互不影响。选一套方案立刻改默认文字、背景和光标；没有颜色码的日志可用方案里的 16 色区分字段。"
+    : "作用于这页的 SSH 终端。本地控制台的配色单独设置，互不影响。选一套方案立刻改默认文字、背景和光标；tail 出来的日志默认没有颜色码，打开「日志着色」后会用方案里的颜色区分时间、级别和字段。",
 );
 
 const current = computed(() =>
@@ -121,6 +121,21 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
             {{ "  " }}
             <span :style="{ color: current.brightRed }">*** System restart required ***</span>
           </p>
+          <p class="preview-line">
+            <span :style="{ color: current.cyan }">2026-09-04 14:47:51.034</span>
+            {{ " " }}
+            <span :style="{ color: current.brightBlack }">[http-nio-8023-exec-7]</span>
+            {{ " " }}
+            <span :style="{ color: current.brightGreen }">INFO</span>
+            {{ " " }}
+            <span :style="{ color: current.magenta }">GET</span>
+            {{ " " }}
+            <span :style="{ color: current.cyan }">/api/app/expert/agents</span>
+            {{ " " }}
+            <span :style="{ color: current.blue }">status</span>
+            <span :style="{ color: current.brightBlack }">=</span>
+            <span :style="{ color: current.brightGreen }">200</span>
+          </p>
           <div class="preview-swatches" aria-hidden="true">
             <span
               v-for="(color, index) in previewSwatches(current)"
@@ -158,6 +173,24 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
                 </span>
               </button>
             </div>
+          </fieldset>
+
+          <fieldset class="schemes">
+            <legend>日志</legend>
+            <label class="checkbox">
+              <input
+                type="checkbox"
+                :checked="settings.colorizeLogs !== false"
+                @change="
+                  palettes.setColorizeLogs(scope, ($event.target as HTMLInputElement).checked)
+                "
+              />
+              日志着色
+            </label>
+            <p class="field-hint">
+              tail、Java / 结构化日志没有颜色码时，用当前方案给时间、级别、JSON 字段上色。ls、vim
+              等已经自带 ANSI 的输出不受影响。
+            </p>
           </fieldset>
         </div>
 

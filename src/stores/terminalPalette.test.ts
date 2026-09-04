@@ -61,6 +61,7 @@ describe("terminalPalette store", () => {
 
   it("forks a custom palette and writes colour edits", async () => {
     const store = launch();
+    store.setColorizeLogs("remote", false);
     store.editAsCustom("remote", NAMED_PALETTES.campbell);
     store.updateCustom("remote", "red", "#FF00AA");
     await flushPromises();
@@ -68,6 +69,7 @@ describe("terminalPalette store", () => {
     expect(store.settingsOf("remote").scheme).toBe("custom");
     expect(store.settingsOf("remote").custom?.red).toBe("#FF00AA");
     expect(store.settingsOf("remote").custom?.background).toBe(NAMED_PALETTES.campbell.background);
+    expect(store.settingsOf("remote").colorizeLogs).toBe(false);
     expect(store.settingsOf("local").scheme).toBe("app");
   });
 
@@ -75,6 +77,19 @@ describe("terminalPalette store", () => {
     const store = launch();
     store.updateCustom("local", "red", "#FF00AA");
     expect(store.settingsOf("local")).toEqual(DEFAULT_TERMINAL_PALETTE_SETTINGS);
+  });
+
+  it("remembers log colouring per workspace", async () => {
+    const store = launch();
+    store.setColorizeLogs("remote", false);
+    await flushPromises();
+
+    expect(store.settingsOf("remote").colorizeLogs).toBe(false);
+    expect(store.settingsOf("local").colorizeLogs).toBe(true);
+
+    const again = launch();
+    expect(again.settingsOf("remote").colorizeLogs).toBe(false);
+    expect(again.settingsOf("local").colorizeLogs).toBe(true);
   });
 
   it("resets one workspace without touching the other", async () => {

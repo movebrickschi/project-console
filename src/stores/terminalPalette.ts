@@ -65,7 +65,7 @@ export const useTerminalPaletteStore = defineStore("terminalPalette", () => {
   }
 
   function editAsCustom(scope: TerminalPaletteScope, base: TerminalPalette): void {
-    replace(scope, { scheme: "custom", custom: { ...base } });
+    replace(scope, { ...settingsOf(scope), scheme: "custom", custom: { ...base } });
   }
 
   function updateCustom(
@@ -78,9 +78,14 @@ export const useTerminalPaletteStore = defineStore("terminalPalette", () => {
       return;
     }
     replace(scope, {
+      ...current,
       scheme: "custom",
       custom: { ...current.custom, [key]: value },
     });
+  }
+
+  function setColorizeLogs(scope: TerminalPaletteScope, value: boolean): void {
+    replace(scope, { ...settingsOf(scope), colorizeLogs: value });
   }
 
   function reset(scope: TerminalPaletteScope): void {
@@ -97,6 +102,7 @@ export const useTerminalPaletteStore = defineStore("terminalPalette", () => {
     applyScheme,
     editAsCustom,
     updateCustom,
+    setColorizeLogs,
     reset,
     summary,
   };

@@ -31,8 +31,9 @@ project-console (Tauri GUI)  ──IPC──▶  project-console-daemon (sidecar
 
 - SQLite 连接与子进程句柄只存在于守护进程；GUI 只通过 IPC 读写。
 - 会话凭据（`runtime.json` 中的 token）只存在于 Rust 侧，永不进入 WebView。
-- SSH 主机的密码与私钥口令保存在操作系统凭据库（Windows Credential Manager / macOS Keychain /
-  Linux Secret Service），SQLite 只记录“是否已存”。保存后协议层无法读回，界面只能替换或清除。
+- SSH 主机的密码、私钥口令与 sudo 密码保存在操作系统凭据库（Windows Credential Manager / macOS Keychain /
+  Linux Secret Service），SQLite 只记录“是否已存”。主机列表一律只回“是否已存”；只有编辑对话框里点
+  眼睛图标才会用 `hosts.revealSecret` 按主机和用途单取一条明文回来看。
 - SSH 服务器公钥按 trust-on-first-use 记录在 `ssh_known_hosts` 表；指纹变化时拒绝连接并报错。
 - SSH 终端数据走事件管道（带序号的 base64 分片），推送丢失由 `ssh.gap` + `ssh.attach`
   从守护进程侧的回放缓冲（每会话约 2 MB）补齐，与日志的 seq/gap/tail 机制同构。

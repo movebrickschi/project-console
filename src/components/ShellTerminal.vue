@@ -8,8 +8,10 @@ import "../styles/xterm-palette.css";
 
 import type { ShellSessionInfo } from "../api/generated";
 import { readCssVar, useXtermPalette } from "../composables/xtermPalette";
+import { LogColorizeStream } from "../utils/logColorize";
 import { toXtermTheme } from "../utils/terminalPalette";
 import { useShellSessionsStore } from "../stores/shellSessions";
+import { useTerminalPaletteStore } from "../stores/terminalPalette";
 import { useTerminalShortcutsStore } from "../stores/terminalShortcuts";
 import { useUiStore } from "../stores/ui";
 import { readClipboard, writeClipboard } from "../utils/clipboard";
@@ -20,6 +22,7 @@ const RESIZE_DEBOUNCE_MS = 150;
 const props = defineProps<{ session: ShellSessionInfo; active: boolean }>();
 
 const shellSessions = useShellSessionsStore();
+const palettes = useTerminalPaletteStore();
 const shortcuts = useTerminalShortcutsStore();
 const ui = useUiStore();
 
@@ -29,6 +32,7 @@ let terminal: Terminal | null = null;
 let fit: FitAddon | null = null;
 let disposeSink: (() => void) | null = null;
 let disposeShortcuts: (() => void) | null = null;
+let colorizer: LogColorizeStream | null = null;
 let observer: ResizeObserver | null = null;
 let resizeTimer: number | null = null;
 
@@ -78,8 +82,14 @@ onMounted(() => {
     onPasteFailed: () => ui.notify("info", "剪贴板里没有可粘贴的文本"),
   });
   syncSize();
+  colorizer = new LogColorizeStream(
+    (data) => {
+      terminal?.write(data);
+    },
+    { enabled: () => palettes.settingsOf("local").colorizeLogs !== false },
+  );
   disposeSink = shellSessions.registerSink(props.session.id, (bytes) => {
-    terminal?.write(bytes);
+    colorizer?.writeBytes(bytes);
   });
   terminal.onData((data) => {
     void shellSessions.sendInput(props.session.id, data);
@@ -108,6 +118,8 @@ onBeforeUnmount(() => {
   observer?.disconnect();
   disposeShortcuts?.();
   disposeSink?.();
+  colorizer?.dispose();
+  colorizer = null;
   terminal?.dispose();
   terminal = null;
 });
