@@ -4,9 +4,10 @@ import { computed, reactive, ref, watch } from "vue";
 import { api } from "../api/client";
 import { isNotFound, toDaemonError, type DaemonError } from "../api/errors";
 import type { Host, HostId, SshSessionId, SshSessionInfo, SubscriptionId } from "../api/generated";
-import { base64ToBytes, bytesToBase64 } from "../utils/base64";
+import { bytesToBase64 } from "../utils/base64";
 import { useConnectionStore } from "./connection";
 import { useHostMonitorStore } from "./hostMonitor";
+import { createSessionStream, type DataSink } from "./sessionStream";
 import { useUiStore } from "./ui";
 import { useWorkspaceTabsStore } from "./workspaceTabs";
 
@@ -15,8 +16,6 @@ const INPUT_CHUNK_BYTES = 32 * 1024;
 /** Terminal size used until the terminal component measures itself. */
 export const DEFAULT_COLS = 120;
 export const DEFAULT_ROWS = 30;
-
-type DataSink = (bytes: Uint8Array) => void;
 
 function isActive(session: SshSessionInfo): boolean {
   return session.state === "connecting" || session.state === "connected";
@@ -53,10 +52,6 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
   const error = ref<DaemonError | null>(null);
   const subscriptionId = ref<SubscriptionId | null>(null);
 
-  const sinks = new Map<SshSessionId, DataSink>();
-  /** Highest sequence number already written into each terminal. */
-  const watermarks = new Map<SshSessionId, number>();
-  const attaching = new Set<SshSessionId>();
   /** 由终端标题启发式得到的每会话最近工作目录（供「文件管理」入口用）。 */
   const lastKnownCwds = reactive(new Map<SshSessionId, string>());
   /** Tabs the user already dismissed; late close events must not resurrect them. */
@@ -78,6 +73,14 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
       sessions.value.push(session);
     }
   }
+
+  const stream = createSessionStream<SshSessionInfo>({
+    fetchPage: (sessionId, afterSeq) => api.attachSshSession({ sessionId, afterSeq }),
+    applySession: upsert,
+    reportError: (caught) => {
+      error.value = toDaemonError(caught);
+    },
+  });
 
   async function ensureSubscribed(): Promise<void> {
     if (subscriptionId.value !== null) {
@@ -139,60 +142,6 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     return openForHost(host.id);
   }
 
-  /**
-   * Replays retained scrollback into the session's sink, continuing after the
-   * local watermark. Live chunks are ignored while a replay runs, so output
-   * order is preserved; any chunk missed in between re-triggers a replay
-   * through the next sequence jump.
-   */
-  async function attach(sessionId: SshSessionId): Promise<void> {
-    if (attaching.has(sessionId)) {
-      return;
-    }
-    attaching.add(sessionId);
-    try {
-      for (;;) {
-        const after = watermarks.get(sessionId) ?? 0;
-        const result = await api.attachSshSession({
-          sessionId,
-          afterSeq: after === 0 ? null : after,
-        });
-        upsert(result.session);
-        const sink = sinks.get(sessionId);
-        for (const chunk of result.chunks) {
-          if (chunk.seq <= (watermarks.get(sessionId) ?? 0)) {
-            continue;
-          }
-          sink?.(base64ToBytes(chunk.dataBase64));
-          watermarks.set(sessionId, chunk.seq);
-        }
-        if (!result.more) {
-          break;
-        }
-      }
-    } catch (caught) {
-      error.value = toDaemonError(caught);
-    } finally {
-      attaching.delete(sessionId);
-    }
-  }
-
-  /**
-   * Connects a terminal to a session's byte stream and replays history.
-   * Returns the disposer the terminal calls on unmount.
-   */
-  function registerSink(sessionId: SshSessionId, sink: DataSink): () => void {
-    sinks.set(sessionId, sink);
-    watermarks.set(sessionId, 0);
-    void attach(sessionId);
-    return () => {
-      if (sinks.get(sessionId) === sink) {
-        sinks.delete(sessionId);
-        watermarks.delete(sessionId);
-      }
-    };
-  }
-
   /** Sends terminal input, splitting oversized pastes into chunks. */
   async function sendInput(sessionId: SshSessionId, text: string): Promise<void> {
     const bytes = new TextEncoder().encode(text);
@@ -231,8 +180,7 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
 
   function dropLocal(sessionId: SshSessionId): void {
     dismissed.add(sessionId);
-    sinks.delete(sessionId);
-    watermarks.delete(sessionId);
+    stream.forget(sessionId);
     lastKnownCwds.delete(sessionId);
     monitor.forget(sessionId);
     sessions.value = sessions.value.filter((session) => session.id !== sessionId);
@@ -321,30 +269,20 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     workspace.select(`ssh:${sessionId}`);
   }
 
+  /** Resynchronizes every watched terminal after the event stream lost ground. */
+  function reattachAll(): void {
+    for (const sessionId of stream.watched()) {
+      void stream.attach(sessionId);
+    }
+  }
+
   connection.addEventListener((notification) => {
     switch (notification.type) {
-      case "ssh.data": {
-        const chunk = notification.payload.chunk;
-        const sink = sinks.get(chunk.sessionId);
-        if (sink === undefined || attaching.has(chunk.sessionId)) {
-          // No terminal is watching, or a replay owns the stream right now;
-          // the daemon's scrollback keeps the bytes until the next attach.
-          return;
-        }
-        const watermark = watermarks.get(chunk.sessionId) ?? 0;
-        if (chunk.seq <= watermark) {
-          return;
-        }
-        if (watermark > 0 && chunk.seq > watermark + 1) {
-          void attach(chunk.sessionId);
-          return;
-        }
-        sink(base64ToBytes(chunk.dataBase64));
-        watermarks.set(chunk.sessionId, chunk.seq);
+      case "ssh.data":
+        stream.accept(notification.payload.chunk);
         break;
-      }
       case "ssh.gap":
-        void attach(notification.payload.gap.sessionId);
+        void stream.attach(notification.payload.gap.sessionId);
         break;
       case "ssh.session_changed": {
         const session = notification.payload.session;
@@ -357,9 +295,7 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
       case "events.dropped":
         if (loaded.value) {
           void refresh();
-          for (const sessionId of sinks.keys()) {
-            void attach(sessionId);
-          }
+          reattachAll();
         }
         break;
       default:
@@ -378,9 +314,7 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
       }
       void (async () => {
         await refresh();
-        for (const sessionId of sinks.keys()) {
-          void attach(sessionId);
-        }
+        reattachAll();
       })();
     },
   );
@@ -398,8 +332,9 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     openForHost,
     duplicate,
     reconnect,
-    attach,
-    registerSink,
+    attach: stream.attach,
+    registerSink: (sessionId: SshSessionId, sink: DataSink) =>
+      stream.registerSink(sessionId, sink),
     sendInput,
     resize,
     noteTitle,

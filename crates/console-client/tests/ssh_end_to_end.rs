@@ -331,11 +331,13 @@ async fn ssh_sessions_stream_replay_and_close_end_to_end() {
                 group: "e2e".to_owned(),
                 tags: vec!["test".to_owned()],
                 secret: None,
+                sudo_secret: None,
             },
         )
         .await
         .expect("hosts.create should succeed");
     assert!(!host.host.has_secret);
+    assert!(!host.host.has_sudo_secret);
 
     let opened: SshSessionResult = client
         .call_typed(
@@ -467,6 +469,7 @@ async fn handshake_retries_survive_transient_connection_drops() {
                 group: String::new(),
                 tags: Vec::new(),
                 secret: None,
+                sudo_secret: None,
             },
         )
         .await

@@ -10,4 +10,12 @@ secret: string | null,
 /**
  * Removes the stored secret. Wins over `secret`.
  */
-clearSecret: boolean, };
+clearSecret: boolean, 
+/**
+ * `None` keeps the stored sudo password; `Some` replaces it.
+ */
+sudoSecret: string | null, 
+/**
+ * Removes the stored sudo password. Wins over `sudo_secret`.
+ */
+clearSudoSecret: boolean, };

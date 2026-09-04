@@ -65,6 +65,10 @@ string_id!(/// Unique SSH host identifier.
     HostId);
 string_id!(/// Unique interactive SSH session identifier.
     SshSessionId);
+string_id!(/// Unique remote process watch identifier.
+    ProcessWatchId);
+string_id!(/// Unique alert notification channel identifier.
+    NotifyChannelId);
 string_id!(/// Unique local shell (PTY) session identifier.
     ShellSessionId);
 string_id!(/// Unique SFTP file-manager session identifier.

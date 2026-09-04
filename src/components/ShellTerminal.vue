@@ -75,7 +75,7 @@ onMounted(() => {
     settings: () => shortcuts.settings,
     writeClipboard,
     readClipboard,
-    onPasteFailed: () => ui.notify("error", "无法读取剪贴板，请检查系统权限"),
+    onPasteFailed: () => ui.notify("info", "剪贴板里没有可粘贴的文本"),
   });
   syncSize();
   disposeSink = shellSessions.registerSink(props.session.id, (bytes) => {

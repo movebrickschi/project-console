@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use console_proto::{
-    Command, ExecutionMode, LogRetentionSettings, Project, RestartPolicy, Run, RunState, Settings,
+    Command, ExecutionMode, Host, LogRetentionSettings, NotifyChannel, ProcessWatch,
+    ProcessWatchKind, Project, RestartPolicy, Run, RunState, Settings, SshAuthMethod,
     ThemePreference, UtcTimestamp,
 };
 use rusqlite::{Connection, params};
@@ -466,6 +467,12 @@ async fn migration_two_reconciles_legacy_active_runs_before_enforcing_single_act
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE settings (
+                key TEXT PRIMARY KEY NOT NULL,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE runs (
                 id TEXT PRIMARY KEY NOT NULL,
                 command_id TEXT NOT NULL,
@@ -552,6 +559,12 @@ async fn migration_four_retires_pins_left_on_archived_projects() {
                 updated_at TEXT NOT NULL,
                 pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))
             );
+
+            CREATE TABLE settings (
+                key TEXT PRIMARY KEY NOT NULL,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             INSERT INTO projects(id, name, root_path, archived, pinned, created_at, updated_at)
                 VALUES ('archived', 'Archived', 'C:/archived', 1, 1,
                         '2026-07-29T00:00:00Z', '2026-07-29T00:00:00Z');
@@ -582,4 +595,254 @@ async fn migration_four_retires_pins_left_on_archived_projects() {
         .await
         .expect("pins should be readable");
     assert_eq!(pins, (0, 1), "only the archived pin may be retired");
+}
+
+/// The v7 shape: one global DingTalk webhook inside the settings blob and
+/// watches that inherit it implicitly.
+fn seed_v7_database(path: &std::path::Path, webhook: Option<&str>) {
+    let connection = Connection::open(path).expect("legacy database should open");
+    connection
+        .execute_batch(
+            r#"
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY NOT NULL,
+                applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO schema_migrations(version) VALUES (1), (2), (3), (4), (5), (6), (7);
+
+            CREATE TABLE settings (
+                key TEXT PRIMARY KEY NOT NULL,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE hosts (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL UNIQUE,
+                address TEXT NOT NULL,
+                port INTEGER NOT NULL DEFAULT 22,
+                username TEXT NOT NULL,
+                auth_method TEXT NOT NULL DEFAULT 'password',
+                private_key_path TEXT,
+                group_name TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                has_secret INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_connected_at TEXT
+            );
+            INSERT INTO hosts(id, name, address, username, created_at, updated_at)
+                VALUES ('host-1', 'box', '10.0.0.1', 'root',
+                        '2026-07-29T00:00:00Z', '2026-07-29T00:00:00Z');
+
+            CREATE TABLE process_watches (
+                id TEXT PRIMARY KEY NOT NULL,
+                host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+                target_kind TEXT NOT NULL CHECK (target_kind IN ('systemd', 'container', 'exe')),
+                target TEXT NOT NULL,
+                label TEXT NOT NULL,
+                scope TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_error TEXT,
+                UNIQUE(host_id, target_kind, target)
+            );
+            INSERT INTO process_watches(id, host_id, target_kind, target, label, scope,
+                                        created_at, updated_at, last_error)
+                VALUES ('watch-1', 'host-1', 'systemd', 'nginx.service', 'Nginx', 'system',
+                        '2026-07-29T00:00:01Z', '2026-07-29T00:00:01Z', 'linger warning');
+            "#,
+        )
+        .expect("legacy schema should be created");
+    let mut value = serde_json::json!({
+        "theme": "dark",
+        "logRetention": { "maxFileBytes": 8388608, "maxTotalBytes": 536870912, "maxFilesPerCommand": 64 },
+        "maxRunsPerCommand": 200,
+        "defaultStopTimeoutMs": 10000,
+        "launchDaemonAtLogin": false,
+        "terminalBackgroundPath": null,
+        "terminalBackgroundOpacity": 22,
+    });
+    if let Some(webhook) = webhook {
+        value["dingtalkWebhookUrl"] = serde_json::json!(webhook);
+        value["dingtalkSecret"] = serde_json::json!("SEC123");
+    }
+    connection
+        .execute(
+            "INSERT INTO settings(key, value_json, updated_at) VALUES ('application', ?1, '2026-07-29T00:00:00Z')",
+            params![value.to_string()],
+        )
+        .expect("legacy settings should be stored");
+}
+
+#[tokio::test]
+async fn migration_eight_turns_the_global_webhook_into_a_channel_the_watches_keep() {
+    let database = TemporaryDatabase::new();
+    seed_v7_database(
+        &database.path,
+        Some("https://oapi.dingtalk.com/robot/send?access_token=legacy"),
+    );
+
+    let storage = Storage::open(&database.path).expect("legacy database should migrate");
+    let channels = NotifyChannelRepository::new(storage.clone());
+    let watches = ProcessWatchRepository::new(storage.clone());
+    let settings = SettingsRepository::new(storage.clone());
+
+    let listed = channels.list().await.expect("channels");
+    assert_eq!(listed.len(), 1, "the one webhook becomes the one channel");
+    assert_eq!(
+        listed[0].webhook_url,
+        "https://oapi.dingtalk.com/robot/send?access_token=legacy"
+    );
+    assert_eq!(listed[0].secret.as_deref(), Some("SEC123"));
+
+    let kept = watches
+        .list_for_host(&"host-1".into())
+        .await
+        .expect("watches");
+    assert_eq!(kept.len(), 1, "an existing watch survives the rebuild");
+    assert_eq!(kept[0].id.as_str(), "watch-1");
+    assert_eq!(kept[0].channel_id, listed[0].id);
+    assert_eq!(kept[0].scope.as_deref(), Some("system"));
+    assert_eq!(kept[0].last_error.as_deref(), Some("linger warning"));
+
+    // The secret must not linger in the settings blob once it has a home.
+    let raw: String = storage
+        .execute(|connection| {
+            Ok(connection.query_row(
+                "SELECT value_json FROM settings WHERE key = 'application'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .expect("settings row");
+    assert!(!raw.contains("dingtalk"), "{raw}");
+    let decoded = settings
+        .get()
+        .await
+        .expect("settings decode")
+        .expect("settings present");
+    assert_eq!(decoded.theme, ThemePreference::Dark);
+
+    // The channel is still referenced, so the cascade rules hold after the rebuild.
+    assert_eq!(
+        channels.watch_labels(&listed[0].id).await.expect("labels"),
+        vec!["Nginx".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn migration_eight_drops_watches_that_never_had_a_webhook_to_fire() {
+    let database = TemporaryDatabase::new();
+    seed_v7_database(&database.path, None);
+
+    let storage = Storage::open(&database.path).expect("legacy database should migrate");
+    let channels = NotifyChannelRepository::new(storage.clone());
+    let watches = ProcessWatchRepository::new(storage);
+
+    assert!(channels.list().await.expect("channels").is_empty());
+    assert!(
+        watches
+            .list_for_host(&"host-1".into())
+            .await
+            .expect("watches")
+            .is_empty(),
+        "a watch with no channel to inherit could never alert and is not kept broken"
+    );
+}
+
+#[tokio::test]
+async fn process_watches_round_trip_and_cascade_when_host_is_deleted() {
+    let storage = Storage::open_in_memory().expect("database should open");
+    let hosts = HostRepository::new(storage.clone());
+    let channels = NotifyChannelRepository::new(storage.clone());
+    let watches = ProcessWatchRepository::new(storage);
+    let channel = channels
+        .insert(NotifyChannel {
+            id: "channel-1".into(),
+            name: "运维群".to_owned(),
+            webhook_url: "https://oapi.dingtalk.com/robot/send?access_token=a".to_owned(),
+            secret: None,
+            created_at: timestamp("00"),
+            updated_at: timestamp("00"),
+        })
+        .await
+        .expect("channel should be inserted");
+    let host = Host {
+        id: "host-1".into(),
+        name: "box".to_owned(),
+        address: "192.168.1.10".to_owned(),
+        port: 22,
+        username: "root".to_owned(),
+        auth_method: SshAuthMethod::Password,
+        private_key_path: None,
+        group: String::new(),
+        tags: Vec::new(),
+        has_secret: false,
+        has_sudo_secret: false,
+        created_at: timestamp("00"),
+        updated_at: timestamp("00"),
+        last_connected_at: None,
+    };
+    hosts
+        .insert(host.clone())
+        .await
+        .expect("host should be inserted");
+    let watch = ProcessWatch {
+        id: "watch-1".into(),
+        host_id: host.id.clone(),
+        channel_id: channel.id.clone(),
+        kind: ProcessWatchKind::Systemd,
+        target: "nginx.service".to_owned(),
+        label: "Nginx".to_owned(),
+        scope: Some("system".to_owned()),
+        created_at: timestamp("01"),
+        updated_at: timestamp("01"),
+        last_error: None,
+    };
+    let stored = watches
+        .upsert(watch.clone())
+        .await
+        .expect("watch should be stored");
+    assert_eq!(stored.id.as_str(), "watch-1");
+    assert_eq!(
+        watches.list_for_host(&host.id).await.expect("list"),
+        vec![stored.clone()]
+    );
+
+    let again = watches
+        .upsert(ProcessWatch {
+            label: "Web".to_owned(),
+            updated_at: timestamp("02"),
+            ..watch
+        })
+        .await
+        .expect("same target should keep the id");
+    assert_eq!(again.id.as_str(), "watch-1");
+    assert_eq!(again.label, "Web");
+
+    // A channel still in use names the watches blocking its removal.
+    assert_eq!(
+        channels.watch_labels(&channel.id).await.expect("labels"),
+        vec!["Web".to_owned()]
+    );
+
+    assert!(hosts.delete(&host.id).await.expect("host should delete"));
+    assert!(
+        watches
+            .list_for_host(&host.id)
+            .await
+            .expect("cascaded list")
+            .is_empty()
+    );
+    // Deleting the host frees the channel, which outlives it.
+    assert!(
+        channels
+            .watch_labels(&channel.id)
+            .await
+            .expect("labels")
+            .is_empty()
+    );
+    assert!(channels.delete(&channel.id).await.expect("channel delete"));
 }

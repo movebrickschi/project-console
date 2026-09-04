@@ -3,10 +3,14 @@
 mod archive;
 mod collector;
 mod connect;
+mod elevate;
 mod exec;
 mod input;
 mod manager;
 mod monitor;
+mod process_inspect;
+mod process_kind;
+mod process_watch;
 mod scrollback;
 mod secret;
 mod sftp;
@@ -15,7 +19,7 @@ use console_proto::{HostId, SshSessionId};
 use thiserror::Error;
 
 pub(crate) use manager::SshSessionManager;
-pub(crate) use secret::{HostSecretStore, SecretError};
+pub(crate) use secret::{HostSecretStore, SecretError, SecretKind};
 pub(crate) use sftp::{SftpError, SftpSessionManager};
 
 pub(crate) type SshResult<T> = Result<T, SshError>;
@@ -43,6 +47,8 @@ pub(crate) enum SshError {
     Busy,
     #[error("remote command failed: {0}")]
     Remote(String),
+    #[error("{0}")]
+    Validation(String),
     #[error(transparent)]
     Storage(#[from] crate::storage::StorageError),
     #[error("credential store failure: {0}")]

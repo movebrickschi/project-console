@@ -16,9 +16,9 @@ import {
   type FakeHost,
   type RpcHandlers,
 } from "../test/harness";
-import { bytesToBase64 } from "../utils/base64";
+import { base64ToBytes, bytesToBase64 } from "../utils/base64";
 import { useConnectionStore } from "./connection";
-import { useSftpStore } from "./sftp";
+import { AUTO_SAVE_DELAY_MS, useSftpStore } from "./sftp";
 import { useWorkspaceTabsStore } from "./workspaceTabs";
 
 const SESSION_ID = "sftp-session-1";
@@ -65,7 +65,10 @@ function setup(extra: RpcHandlers = {}): SftpFixtures {
     },
     "sftp.write": (params: WriteSftpFileParams) => {
       writes.push(params);
-      return { accepted: true };
+      return {
+        size: base64ToBytes(params.contentBase64).length,
+        modifiedAt: `2026-08-13T08:00:0${writes.length}Z`,
+      };
     },
     ...extra,
   });
@@ -296,7 +299,7 @@ describe("sftp store editor", () => {
     });
   }
 
-  it("auto-saves once, one second after typing stops", async () => {
+  it("auto-saves once, a pause after typing stops", async () => {
     vi.useFakeTimers();
     const fixtures = editorSetup();
     const store = useSftpStore();
@@ -307,10 +310,10 @@ describe("sftp store editor", () => {
 
     store.updateEditorContent("hello w");
     expect(store.editor?.status).toBe("dirty");
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS / 2);
     // 连续输入：前一次的定时器被重置，只保存最终内容。
     store.updateEditorContent("hello world");
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS - 1);
     expect(fixtures.writes).toHaveLength(0);
 
     await vi.advanceTimersByTimeAsync(1);
@@ -333,6 +336,89 @@ describe("sftp store editor", () => {
     await store.saveEditor();
     expect(fixtures.writes).toHaveLength(1);
     expect(store.editor?.status).toBe("saved");
+  });
+
+  it("hands the last seen mtime to the daemon and adopts the new one", async () => {
+    const fixtures = editorSetup();
+    const store = useSftpStore();
+    await store.openFile(SESSION_ID, sampleSftpEntry());
+
+    store.updateEditorContent("changed");
+    await store.saveEditor();
+    expect(fixtures.writes[0]?.expectedModifiedAt).toBe("2026-08-13T07:00:00Z");
+    expect(store.editor?.modifiedAt).toBe("2026-08-13T08:00:01Z");
+    expect(store.editor?.size).toBe(7);
+
+    store.updateEditorContent("changed again");
+    await store.saveEditor();
+    expect(fixtures.writes[1]?.expectedModifiedAt).toBe("2026-08-13T08:00:01Z");
+  });
+
+  it("refuses to overwrite a file someone else changed until forced", async () => {
+    const writes: WriteSftpFileParams[] = [];
+    setup({
+      "sftp.read": () => ({
+        contentBase64: bytesToBase64(new TextEncoder().encode("hello")),
+        size: 5,
+        modifiedAt: "2026-08-13T07:00:00Z",
+      }),
+      "sftp.write": (params: WriteSftpFileParams) => {
+        writes.push(params);
+        if (params.expectedModifiedAt !== undefined) {
+          throw { code: -32009, message: "the file changed on the host" };
+        }
+        return { size: 7, modifiedAt: "2026-08-13T09:00:00Z" };
+      },
+    });
+    const store = useSftpStore();
+    await store.openFile(SESSION_ID, sampleSftpEntry());
+    store.updateEditorContent("changed");
+
+    expect(await store.saveEditor()).toBe(false);
+    expect(store.editor?.status).toBe("failed");
+    expect(store.editor?.errorMessage).toContain("被别人改过");
+    expect(store.editor?.content).toBe("changed");
+
+    // 「重试保存」是用户看过提示后的明确覆盖。
+    expect(await store.saveEditor({ force: true })).toBe(true);
+    expect(writes[1]?.expectedModifiedAt).toBeUndefined();
+    expect(store.editor?.status).toBe("saved");
+    expect(store.editor?.modifiedAt).toBe("2026-08-13T09:00:00Z");
+  });
+
+  it("keeps a UTF-8 BOM across the round trip", async () => {
+    const fixtures = setup({
+      "sftp.read": () => ({
+        contentBase64: bytesToBase64(new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0x69])),
+        size: 5,
+        modifiedAt: null,
+      }),
+    });
+    const store = useSftpStore();
+    await store.openFile(SESSION_ID, sampleSftpEntry());
+    expect(store.editor?.content).toBe("hi");
+
+    store.updateEditorContent("hi!");
+    await store.saveEditor();
+    expect([...base64ToBytes(fixtures.writes[0]?.contentBase64 ?? "")]).toEqual([
+      0xef, 0xbb, 0xbf, 0x68, 0x69, 0x21,
+    ]);
+  });
+
+  it("refuses text that is not UTF-8 instead of silently re-encoding it", async () => {
+    setup({
+      "sftp.read": () => ({
+        // GBK for 「中文」: not valid UTF-8, no NUL bytes.
+        contentBase64: bytesToBase64(new Uint8Array([0xd6, 0xd0, 0xce, 0xc4])),
+        size: 4,
+        modifiedAt: null,
+      }),
+    });
+    const store = useSftpStore();
+
+    await store.openFile(SESSION_ID, sampleSftpEntry({ name: "readme.txt" }));
+
+    expect(store.editor).toBeNull();
   });
 
   it("keeps the editor open when closing fails to save", async () => {

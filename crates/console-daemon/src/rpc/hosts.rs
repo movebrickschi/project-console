@@ -1,18 +1,21 @@
 //! SSH host RPC parameter decoding, result encoding, and error mapping.
 
 use console_proto::{
-    CreateHostParams, DeleteHostParams, ErrorCode, HostResult, ListHostsParams, RpcError,
-    RpcMethod, UpdateHostParams,
+    CreateHostParams, DeleteHostParams, ErrorCode, ForgetHostKeyParams, HostResult,
+    ListHostsParams, RpcError, RpcMethod, UpdateHostParams,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::services::{HostService, HostServiceError};
+use crate::ssh::{SftpSessionManager, SshSessionManager};
 
 pub(crate) async fn dispatch(
     method: RpcMethod,
     params: Value,
     service: &HostService,
+    ssh: &SshSessionManager,
+    sftp: &SftpSessionManager,
 ) -> Result<Value, RpcError> {
     match method {
         RpcMethod::HostsList => {
@@ -27,13 +30,29 @@ pub(crate) async fn dispatch(
         }
         RpcMethod::HostsUpdate => {
             let params: UpdateHostParams = parse(params)?;
-            serialize(HostResult {
-                host: service.update(params).await.map_err(map_error)?,
-            })
+            let sudo_changed = params.clear_sudo_secret || params.sudo_secret.is_some();
+            let host = service.update(params).await.map_err(map_error)?;
+            // Live sessions keep their own copy of the sudo password; a new
+            // one should work on the next refresh, not the next connection.
+            if sudo_changed && let Err(error) = ssh.refresh_sudo_secret(&host.id).await {
+                tracing::warn!(%error, "failed to hand the new sudo password to live sessions");
+            }
+            serialize(HostResult { host })
         }
         RpcMethod::HostsDelete => {
             let params: DeleteHostParams = parse(params)?;
+            // The remote cron jobs and the live sessions outlive the database
+            // row, so they are torn down first. A failure here aborts the
+            // delete rather than leaving alerts firing for a host nobody owns.
+            ssh.release_host(&params.host_id)
+                .await
+                .map_err(super::ssh::map_error)?;
+            sftp.close_host_sessions(&params.host_id).await;
             serialize(service.delete(params).await.map_err(map_error)?)
+        }
+        RpcMethod::HostsForgetKey => {
+            let params: ForgetHostKeyParams = parse(params)?;
+            serialize(service.forget_key(params).await.map_err(map_error)?)
         }
         _ => Err(RpcError::new(
             ErrorCode::MethodNotFound,

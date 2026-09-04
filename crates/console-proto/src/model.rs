@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    CommandId, HostId, ProjectId, RunId, SessionId, SftpSessionId, SftpTransferId, ShellSessionId,
-    SshSessionId, SubscriptionId, UtcTimestamp,
+    CommandId, HostId, NotifyChannelId, ProcessWatchId, ProjectId, RunId, SessionId, SftpSessionId,
+    SftpTransferId, ShellSessionId, SshSessionId, SubscriptionId, UtcTimestamp,
 };
 
 /// Git metadata discovered for a project directory.
@@ -199,6 +199,11 @@ pub struct Host {
     pub tags: Vec<String>,
     /// Whether a password or key passphrase is stored for this host.
     pub has_secret: bool,
+    /// Whether a sudo password is stored. The daemon feeds it to `sudo -S`
+    /// when the login user's own rights fall short — reading container names
+    /// and images, restarting a container — so the operator need not be in
+    /// the docker group or hold passwordless sudo.
+    pub has_sudo_secret: bool,
     pub created_at: UtcTimestamp,
     pub updated_at: UtcTimestamp,
     pub last_connected_at: Option<UtcTimestamp>,
@@ -421,6 +426,31 @@ pub struct HostNic {
     pub tx_bps: u64,
 }
 
+/// Coarse family used to pick process actions and log sources.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ProcessFamily {
+    Runtime,
+    Container,
+    Engine,
+    Web,
+    Data,
+    Queue,
+    App,
+    Os,
+    #[default]
+    Process,
+}
+
+/// Where live logs for a remote process or container are read from.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum HostLogSource {
+    File,
+    Journal,
+    Container,
+}
+
 /// One process sampled from a monitored SSH host.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -437,6 +467,128 @@ pub struct HostProcess {
     /// Seconds since the process started; `None` when the host did not report it.
     pub etime_secs: Option<u64>,
     pub command: String,
+    /// Stable matcher id (`java`, `nginx`, `docker`, …).
+    pub kind: String,
+    pub family: ProcessFamily,
+    /// Short label for the type column.
+    pub label: String,
+    /// What an operator would call this particular process: the container's
+    /// name, the systemd unit, the jar or script it runs, the pool or worker
+    /// role it announces. `None` when nothing more specific than `label` is
+    /// known.
+    pub name: Option<String>,
+    /// What actually runs, as distinct from what it is called: the jar /
+    /// script / dll / module handed to a runtime, the executable itself for
+    /// anything else.
+    pub program: Option<String>,
+    /// The container's image, as the runtime reports it. Only the runtime
+    /// knows this, so it is `None` whenever `docker ps` could not be asked.
+    pub image: Option<String>,
+    pub container_id: Option<String>,
+    pub unit: Option<String>,
+}
+
+/// systemd or container runtime facts for one inspected process.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostManagedStatus {
+    /// `systemd` or `container`.
+    pub kind: String,
+    pub name: String,
+    pub state: Option<String>,
+    pub sub_state: Option<String>,
+    pub restarts: Option<u32>,
+    pub exit_status: Option<i32>,
+    pub enabled: Option<String>,
+    pub fragment_path: Option<String>,
+    pub started_at: Option<String>,
+    pub health: Option<String>,
+}
+
+/// Details gathered when the user opens a single process.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostProcessDetails {
+    pub process: HostProcess,
+    pub full_command: String,
+    pub cwd: Option<String>,
+    pub exe: Option<String>,
+    pub env: BTreeMap<String, String>,
+    pub log_paths: Vec<String>,
+    pub listen_addresses: Vec<String>,
+    pub image: Option<String>,
+    pub threads: Option<u32>,
+    pub connection_count: Option<u32>,
+    pub config_paths: Vec<String>,
+    pub mounts: Vec<String>,
+    pub managed: Option<HostManagedStatus>,
+}
+
+/// One DingTalk robot an alert can be delivered to.
+///
+/// Channels are named and reusable: several watches, on any number of hosts,
+/// can point at the same one, and changing its URL reaches all of them.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyChannel {
+    pub id: NotifyChannelId,
+    pub name: String,
+    pub webhook_url: String,
+    /// Optional custom-robot signing secret.
+    pub secret: Option<String>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
+}
+
+/// How a persisted remote process watch identifies its target.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ProcessWatchKind {
+    Systemd,
+    Container,
+    Exe,
+}
+
+/// One process or service watched on a registered SSH host.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessWatch {
+    pub id: ProcessWatchId,
+    pub host_id: HostId,
+    /// Where this watch's alerts go. Every watch names one explicitly.
+    pub channel_id: NotifyChannelId,
+    pub kind: ProcessWatchKind,
+    /// Unit name, stable container name/id, or `exe` plus a discriminator.
+    pub target: String,
+    pub label: String,
+    /// `system` or `user` when `kind` is systemd; otherwise `None`.
+    pub scope: Option<String>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
+    pub last_error: Option<String>,
+}
+
+/// Details for a container that hosts one or more sampled processes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostContainerDetails {
+    pub id: String,
+    pub name: Option<String>,
+    /// `docker`, `podman`, or `container` when the runtime is unknown.
+    pub runtime: String,
+    pub image: Option<String>,
+    pub status: Option<String>,
+    pub created: Option<String>,
+    pub cwd: Option<String>,
+    pub log_path: Option<String>,
+    pub listen_addresses: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub restart_count: Option<u32>,
+    pub health: Option<String>,
+    pub started_at: Option<String>,
+    pub mounts: Vec<String>,
+    /// Processes on this host whose cgroup maps to the same container id.
+    pub members: Vec<HostProcess>,
 }
 
 /// A TCP/UDP socket observed on a monitored SSH host.
@@ -589,8 +741,10 @@ pub enum DomainEvent {
     SshGap { gap: SshGap },
     #[serde(rename = "ssh.session_changed")]
     SshSessionChanged { session: SshSessionInfo },
+    /// Boxed: the snapshot is several times the size of any other payload
+    /// and would otherwise set the size of every event on the bus.
     #[serde(rename = "ssh.monitor_updated")]
-    SshMonitorUpdated { snapshot: HostMonitorSnapshot },
+    SshMonitorUpdated { snapshot: Box<HostMonitorSnapshot> },
     #[serde(rename = "shell.data")]
     ShellData { chunk: ShellDataChunk },
     #[serde(rename = "shell.gap")]

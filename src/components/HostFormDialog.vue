@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 
+import { api } from "../api/client";
 import { pickExecutable } from "../api/dialog";
 import { toDaemonError, type DaemonError } from "../api/errors";
 import type { Host, SshAuthMethod } from "../api/generated";
 import { useHostsStore } from "../stores/hosts";
+import { useUiStore } from "../stores/ui";
 import TagsInput from "./TagsInput.vue";
 
 const MAX_NAME_CHARS = 100;
@@ -13,11 +15,13 @@ const MAX_USERNAME_CHARS = 100;
 const MAX_GROUP_CHARS = 50;
 const MAX_TAGS = 20;
 const MAX_TAG_CHARS = 50;
+const MAX_SUDO_SECRET_CHARS = 256;
 
 const props = defineProps<{ open: boolean; host: Host | null }>();
 const emit = defineEmits<{ close: []; saved: [Host] }>();
 
 const hosts = useHostsStore();
+const ui = useUiStore();
 
 const name = ref("");
 const address = ref("");
@@ -29,7 +33,10 @@ const group = ref("");
 const tags = ref<string[]>([]);
 const secret = ref("");
 const clearSecret = ref(false);
+const sudoSecret = ref("");
+const clearSudoSecret = ref(false);
 const submitting = ref(false);
+const forgettingKey = ref(false);
 const failure = ref<DaemonError | null>(null);
 const touched = ref(false);
 
@@ -43,6 +50,18 @@ const secretHint = computed(() => {
   return authMethod.value === "password"
     ? "密码保存在系统凭据库中，永远不会回传界面。"
     : "私钥有口令时填写；同样保存在系统凭据库中。";
+});
+
+/** Root needs no sudo; the field stays available in case the name is a mistake. */
+const isRootLogin = computed(() => username.value.trim() === "root");
+const sudoHint = computed(() => {
+  if (isRootLogin.value) {
+    return "以 root 登录时不需要 sudo 密码。";
+  }
+  if (isEdit.value && props.host?.hasSudoSecret === true) {
+    return "留空保持已存的 sudo 密码不变；保存后已连着的会话下次刷新就会用上。";
+  }
+  return "可选。登录用户自身权限不够时（读取容器名称和镜像、重启容器、结束 root 的进程），守护进程用它执行 sudo。同样只存在系统凭据库中。";
 });
 
 /** Existing groups feed the datalist so naming stays consistent. */
@@ -86,6 +105,12 @@ const localErrors = computed(() => {
   if (tags.value.length > MAX_TAGS) {
     errors["tags"] = `最多 ${MAX_TAGS} 个标签`;
   }
+  if (sudoSecret.value.length > MAX_SUDO_SECRET_CHARS) {
+    errors["sudoSecret"] = `sudo 密码最多 ${MAX_SUDO_SECRET_CHARS} 个字符`;
+  } else if (/[\p{Cc}]/u.test(sudoSecret.value)) {
+    // It is handed to `sudo -S` as one line; a line break could never work.
+    errors["sudoSecret"] = "sudo 密码不能包含换行或控制字符";
+  }
   return errors;
 });
 
@@ -107,7 +132,17 @@ const generalError = computed(() => {
   if (error === null) {
     return null;
   }
-  const known = ["name", "address", "port", "username", "privateKeyPath", "group", "tags", "secret"];
+  const known = [
+    "name",
+    "address",
+    "port",
+    "username",
+    "privateKeyPath",
+    "group",
+    "tags",
+    "secret",
+    "sudoSecret",
+  ];
   return error.field !== undefined && known.includes(error.field) ? null : error.message;
 });
 
@@ -123,9 +158,12 @@ function reset(): void {
   tags.value = host === null ? [] : [...host.tags];
   secret.value = "";
   clearSecret.value = false;
+  sudoSecret.value = "";
+  clearSudoSecret.value = false;
   failure.value = null;
   touched.value = false;
   submitting.value = false;
+  forgettingKey.value = false;
 }
 
 /* Only on the way in; resetting on close would blank fields mid-fade. */
@@ -147,6 +185,35 @@ async function browseKey(): Promise<void> {
   }
 }
 
+/**
+ * Retires the fingerprint recorded on first connect.
+ *
+ * The next connection records whatever the server presents, which is what a
+ * rebuilt machine needs; until then it is refused as a possible impostor.
+ */
+async function forgetKey(): Promise<void> {
+  const host = props.host;
+  if (host === null || forgettingKey.value) {
+    return;
+  }
+  forgettingKey.value = true;
+  failure.value = null;
+  try {
+    const result = await api.forgetHostKey({ hostId: host.id });
+    ui.notify(
+      "success",
+      result.forgotten
+        ? `已忘记「${host.name}」的主机密钥`
+        : `「${host.name}」本来就没有记住的主机密钥`,
+      result.forgotten ? "下次连接会重新记录服务器出示的指纹。" : undefined,
+    );
+  } catch (caught) {
+    failure.value = toDaemonError(caught);
+  } finally {
+    forgettingKey.value = false;
+  }
+}
+
 async function submit(): Promise<void> {
   touched.value = true;
   if (!isValid.value || submitting.value) {
@@ -164,6 +231,7 @@ async function submit(): Promise<void> {
     group: group.value.trim(),
     tags: [...tags.value],
     secret: secret.value === "" ? null : secret.value,
+    sudoSecret: sudoSecret.value === "" ? null : sudoSecret.value,
   };
   try {
     const host =
@@ -173,6 +241,7 @@ async function submit(): Promise<void> {
             hostId: props.host.id,
             ...shared,
             clearSecret: clearSecret.value,
+            clearSudoSecret: clearSudoSecret.value,
           });
     emit("saved", host);
     emit("close");
@@ -308,6 +377,27 @@ async function submit(): Promise<void> {
           </label>
         </div>
 
+        <div class="field">
+          <label for="host-sudo-secret">sudo 密码</label>
+          <input
+            id="host-sudo-secret"
+            v-model="sudoSecret"
+            class="input"
+            type="password"
+            autocomplete="new-password"
+            :maxlength="MAX_SUDO_SECRET_CHARS"
+            :placeholder="isEdit && host?.hasSudoSecret ? '留空保持不变' : '可选'"
+            :aria-invalid="errorFor('sudoSecret') !== null"
+            aria-describedby="host-sudo-secret-hint"
+          />
+          <p v-if="errorFor('sudoSecret')" class="field-error">{{ errorFor("sudoSecret") }}</p>
+          <p v-else id="host-sudo-secret-hint" class="field-hint">{{ sudoHint }}</p>
+          <label v-if="isEdit && host?.hasSudoSecret" class="clear-secret">
+            <input v-model="clearSudoSecret" type="checkbox" />
+            <span>清除已保存的 sudo 密码</span>
+          </label>
+        </div>
+
         <div class="pair">
           <div class="field">
             <label for="host-group">分组</label>
@@ -339,6 +429,22 @@ async function submit(): Promise<void> {
               {{ errorFor("tags") }}
             </p>
           </div>
+        </div>
+
+        <div v-if="isEdit" class="field">
+          <span class="field-label">主机密钥</span>
+          <button
+            type="button"
+            class="button forget-key"
+            :disabled="forgettingKey"
+            @click="forgetKey"
+          >
+            {{ forgettingKey ? "清除中…" : "忘记已记住的主机密钥" }}
+          </button>
+          <p class="field-hint">
+            首次连接时记下的服务器密钥指纹与本次不符时会拒绝连接。确认这台机器是重装或换过密钥后，
+            清掉记录才能重新连上——若不是你自己换的，这可能是中间人攻击。
+          </p>
         </div>
 
         <p v-if="generalError" class="field-error" role="alert">{{ generalError }}</p>
@@ -393,6 +499,10 @@ async function submit(): Promise<void> {
   gap: var(--space-1);
   margin-top: var(--space-1);
   font-size: 12px;
+}
+
+.forget-key {
+  justify-self: start;
 }
 
 .actions {

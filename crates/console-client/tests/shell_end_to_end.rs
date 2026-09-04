@@ -10,8 +10,8 @@ use console_client::{ClientConfig, ConnectionState, DaemonClient};
 use console_proto::{
     AckResult, AppPaths, AttachShellSessionParams, AttachShellSessionResult,
     CloseShellSessionParams, EventTopic, ListShellSessionsResult, OpenShellSessionParams,
-    RenameShellSessionParams, RpcMethod, ShellSessionResult, ShutdownParams, SshSessionState,
-    SubscribeParams, SubscribeResult, WriteShellSessionParams,
+    RenameShellSessionParams, RpcMethod, ShellSessionId, ShellSessionResult, ShutdownParams,
+    SshSessionState, SubscribeParams, SubscribeResult, WriteShellSessionParams,
 };
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -79,6 +79,24 @@ async fn connect(paths: &AppPaths, label: &str) -> DaemonClient {
     }
 }
 
+/// `CSI 6 n`, the escape sequence a program sends to ask for the cursor
+/// position, and the `CSI row ; col R` a terminal answers with.
+const CURSOR_POSITION_QUERY: &str = "\u{1b}[6n";
+const CURSOR_POSITION_REPORT: &str = "\u{1b}[1;1R";
+
+async fn write_shell(client: &DaemonClient, session_id: &ShellSessionId, bytes: &[u8]) {
+    let _: AckResult = client
+        .call_typed(
+            RpcMethod::ShellWrite,
+            &WriteShellSessionParams {
+                session_id: session_id.clone(),
+                data_base64: STANDARD.encode(bytes),
+            },
+        )
+        .await
+        .expect("shell.write");
+}
+
 #[tokio::test]
 async fn local_shell_echoes_a_command() {
     let root = TemporaryRoot::new();
@@ -119,6 +137,7 @@ async fn local_shell_echoes_a_command() {
     let mut output = String::new();
     let mut after_seq = None;
     let mut wrote = false;
+    let mut answered_cursor_query = false;
     while Instant::now() < deadline {
         let attached: AttachShellSessionResult = client
             .call_typed(
@@ -134,16 +153,7 @@ async fn local_shell_echoes_a_command() {
             panic!("shell failed: {:?}", attached.session.error);
         }
         if attached.session.state == SshSessionState::Connected && !wrote {
-            let _: AckResult = client
-                .call_typed(
-                    RpcMethod::ShellWrite,
-                    &WriteShellSessionParams {
-                        session_id: opened.session.id.clone(),
-                        data_base64: STANDARD.encode(command.as_bytes()),
-                    },
-                )
-                .await
-                .expect("shell.write");
+            write_shell(&client, &opened.session.id, command.as_bytes()).await;
             wrote = true;
         }
         for chunk in attached.chunks {
@@ -153,6 +163,19 @@ async fn local_shell_echoes_a_command() {
             {
                 output.push_str(&text);
             }
+        }
+        // PowerShell asks where the cursor is before it draws its first prompt
+        // and blocks until something answers. The GUI's terminal emulator does
+        // that on its own; standing in for it here is the only way this test
+        // gets as far as a prompt.
+        if !answered_cursor_query && output.contains(CURSOR_POSITION_QUERY) {
+            write_shell(
+                &client,
+                &opened.session.id,
+                CURSOR_POSITION_REPORT.as_bytes(),
+            )
+            .await;
+            answered_cursor_query = true;
         }
         if output.contains(token) {
             break;

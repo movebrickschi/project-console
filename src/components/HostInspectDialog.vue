@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
+import { daemonErrorMessage, toDaemonError } from "../api/errors";
 import type { HostConnection, HostProcess, SshSessionInfo } from "../api/generated";
 import { useHostMonitorStore } from "../stores/hostMonitor";
+import { useNotifyChannelsStore } from "../stores/notifyChannels";
+import { useSftpStore } from "../stores/sftp";
 import { useUiStore } from "../stores/ui";
 import {
   formatAsOf,
@@ -10,8 +13,11 @@ import {
   formatProcessMem,
   formatProcessStart,
 } from "../utils/hostMonitor";
+import { parentDir, processCapabilities } from "../utils/processActions";
 import ConfirmDialog from "./ConfirmDialog.vue";
+import ContainerDetailPane from "./ContainerDetailPane.vue";
 import MenuButton from "./MenuButton.vue";
+import ProcessDetailPane from "./ProcessDetailPane.vue";
 
 const props = defineProps<{
   open: boolean;
@@ -20,9 +26,11 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: [] }>();
 
-type ProcCol = "pid" | "user" | "state" | "cpu" | "mem" | "start" | "command";
+type ProcCol = "kind" | "name" | "pid" | "user" | "state" | "cpu" | "mem" | "start" | "command";
 
 const COLUMNS: { id: ProcCol; label: string }[] = [
+  { id: "kind", label: "类型" },
+  { id: "name", label: "名称" },
   { id: "pid", label: "PID" },
   { id: "user", label: "USER" },
   { id: "state", label: "STAT" },
@@ -36,12 +44,18 @@ const AUTO_REFRESH_MS = 3_000;
 const COLUMNS_KEY = "pc.inspect.proc.columns";
 
 const monitor = useHostMonitorStore();
+const channels = useNotifyChannelsStore();
+const sftp = useSftpStore();
 const ui = useUiStore();
 const query = ref("");
+const socketPid = ref<number | null>(null);
 const currentTab = ref(props.tab);
 const killing = ref<HostProcess | null>(null);
 const killSignal = ref<"TERM" | "KILL">("TERM");
 const killBusy = ref(false);
+type ControlKind = "restart" | "stop" | "reload" | "container-restart" | "container-stop";
+const controlAsk = ref<ControlKind | null>(null);
+const controlBusy = ref(false);
 const autoRefresh = ref(true);
 const selected = ref<Set<number>>(new Set());
 const sortKey = ref<ProcCol>("cpu");
@@ -54,7 +68,17 @@ const asOfLabel = computed(() => formatAsOf(monitor.inspectAsOf));
 const filteredProcesses = computed(() =>
   sortProcesses(filterProcesses(monitor.processes, query.value), sortKey.value, sortDir.value),
 );
-const filteredConnections = computed(() => filterConnections(monitor.connections, query.value));
+const filteredConnections = computed(() =>
+  filterConnections(monitor.connections, query.value, socketPid.value),
+);
+const socketFocusLabel = computed(() => {
+  const pid = socketPid.value;
+  if (pid === null) {
+    return "";
+  }
+  const label = monitor.processDetails?.process.label;
+  return label ? `PID ${pid}（${label}）` : `PID ${pid}`;
+});
 const allSelected = computed(
   () =>
     filteredProcesses.value.length > 0 &&
@@ -66,12 +90,16 @@ watch(
   ([open, tab, sessionId]) => {
     if (!open) {
       stopAutoRefresh();
+      monitor.clearProcessDetails();
       return;
     }
     currentTab.value = tab;
     query.value = "";
+    socketPid.value = null;
     selected.value = new Set();
     void reload(sessionId, tab);
+    void monitor.loadWatches(sessionId);
+    void channels.ensureLoaded();
     syncAutoRefresh();
   },
   { immediate: true },
@@ -123,6 +151,9 @@ function columnOn(id: ProcCol): boolean {
 function switchTab(tab: "processes" | "connections"): void {
   currentTab.value = tab;
   selected.value = new Set();
+  if (tab === "processes") {
+    socketPid.value = null;
+  }
   void reload(props.session.id, tab);
 }
 
@@ -189,6 +220,245 @@ function stateBadge(state: string): string {
   return state.trim().charAt(0).toUpperCase() || "?";
 }
 
+/**
+ * What the 名称 column shows for a row. A container is identified by its image
+ * — that is what an operator asked for and what tells `nginx:1.25` from
+ * `redis:7` at a glance — with the container's own name alongside to tell two
+ * instances of one image apart. Anything else is called by its name, or
+ * failing that by what it runs, so the column is never blank for a process
+ * that has a command line.
+ */
+function rowName(process: HostProcess): { primary: string; secondary: string | null } {
+  if (process.containerId !== null && process.image !== null) {
+    return {
+      primary: process.image,
+      secondary: process.name !== null && process.name !== process.image ? process.name : null,
+    };
+  }
+  const primary = process.name ?? process.program ?? "";
+  const secondary =
+    process.name !== null && process.program !== null && process.program !== process.name
+      ? process.program
+      : null;
+  return { primary, secondary };
+}
+
+function rowNameTitle(process: HostProcess): string {
+  const { primary, secondary } = rowName(process);
+  return secondary === null ? primary : `${primary} · ${secondary}`;
+}
+
+/** Only worth saying while the column actually has containers missing names. */
+const runtimeNotice = computed(() => {
+  const notice = monitor.runtimeNotice;
+  if (notice === null) {
+    return null;
+  }
+  return monitor.processes.some((item) => item.containerId !== null && item.image === null)
+    ? notice
+    : null;
+});
+
+function openDetails(process: HostProcess): void {
+  void monitor.inspectProcess(
+    props.session.id,
+    process.pid,
+    process.label,
+    process.name,
+    process.program,
+    process.image,
+  );
+}
+
+function requestRestart(): void {
+  controlAsk.value = "restart";
+}
+
+function requestStop(): void {
+  controlAsk.value = "stop";
+}
+
+function requestReload(): void {
+  controlAsk.value = "reload";
+}
+
+function requestContainerRestart(): void {
+  controlAsk.value = "container-restart";
+}
+
+function requestContainerStop(): void {
+  controlAsk.value = "container-stop";
+}
+
+function requestPaneKill(signal: "TERM" | "KILL"): void {
+  const process = monitor.processDetails?.process;
+  if (process) {
+    requestKill(process, signal);
+  }
+}
+
+function openContainer(containerId: string): void {
+  void monitor.inspectContainer(props.session.id, containerId);
+}
+
+function openMember(process: HostProcess): void {
+  void monitor.inspectProcess(
+    props.session.id,
+    process.pid,
+    process.label,
+    process.name,
+    process.program,
+    process.image,
+  );
+}
+
+function showConnections(pid: number): void {
+  socketPid.value = pid;
+  query.value = "";
+  switchTab("connections");
+}
+
+function showAllSockets(): void {
+  socketPid.value = null;
+  switchTab("connections");
+}
+
+function connectionState(item: HostConnection): string {
+  if (item.listen) {
+    return "监听中";
+  }
+  const state = item.state.toUpperCase();
+  if (state === "ESTABLISHED" || state === "ESTAB") {
+    return "已连上";
+  }
+  if (state === "TIME-WAIT" || state === "TIME_WAIT") {
+    return "刚断开";
+  }
+  return item.state;
+}
+
+async function openRemotePath(path: string): Promise<void> {
+  try {
+    await sftp.openForHost(props.session.hostId, parentDir(path));
+    ui.notify("success", `已打开 ${parentDir(path)}`);
+    emit("close");
+  } catch (caught) {
+    ui.notify("error", daemonErrorMessage(toDaemonError(caught)));
+  }
+}
+
+const controlTitle = computed(() => {
+  switch (controlAsk.value) {
+    case "container-restart":
+      return "重启容器";
+    case "container-stop":
+      return "停止容器";
+    case "stop":
+      return "停止应用";
+    case "reload":
+      return "重载配置";
+    default:
+      return "重启进程";
+  }
+});
+
+const controlMessage = computed(() => {
+  if (controlAsk.value === "container-restart" || controlAsk.value === "container-stop") {
+    const name = monitor.containerDetails?.name || monitor.containerDetails?.id || "";
+    return controlAsk.value === "container-stop" ? `停止容器 ${name}？` : `重启容器 ${name}？`;
+  }
+  const pid = monitor.processDetails?.process.pid ?? monitor.processDetailsPid ?? "";
+  const label = monitor.processDetails?.process.label ?? monitor.processDetailsLabel ?? "";
+  if (controlAsk.value === "stop") {
+    return `停止 PID ${pid}（${label}）？`;
+  }
+  if (controlAsk.value === "reload") {
+    return `重载 PID ${pid}（${label}）的配置？`;
+  }
+  return `重启 PID ${pid}（${label}）？`;
+});
+
+const controlHint = computed(() => {
+  if (controlAsk.value === "container-restart") {
+    const id = monitor.containerDetails?.id;
+    return id
+      ? `将执行 docker/podman restart ${id}，容器内全部进程都会一起重启。`
+      : "将重启该容器。";
+  }
+  if (controlAsk.value === "container-stop") {
+    const id = monitor.containerDetails?.id;
+    return id ? `将执行 docker/podman stop ${id}。` : "将停止该容器。";
+  }
+  const process = monitor.processDetails?.process;
+  if (!process) {
+    return "";
+  }
+  const caps = processCapabilities(process);
+  if (controlAsk.value === "stop") {
+    return caps.stopHint;
+  }
+  if (controlAsk.value === "reload") {
+    return caps.reloadHint ?? "将重载该服务的配置。";
+  }
+  return caps.restartHint;
+});
+
+const controlLabel = computed(() => {
+  switch (controlAsk.value) {
+    case "stop":
+    case "container-stop":
+      return "停止";
+    case "reload":
+      return "重载";
+    default:
+      return "重启";
+  }
+});
+
+async function confirmControl(): Promise<void> {
+  const action = controlAsk.value;
+  if (action === null) {
+    return;
+  }
+  controlBusy.value = true;
+  try {
+    if (action === "container-restart" || action === "container-stop") {
+      const id = monitor.containerDetails?.id;
+      if (!id) {
+        return;
+      }
+      const ok =
+        action === "container-stop"
+          ? await monitor.stopContainer(props.session.id, id)
+          : await monitor.restartContainer(props.session.id, id);
+      if (ok) {
+        ui.notify("success", action === "container-stop" ? `已停止容器 ${id}` : `已重启容器 ${id}`);
+        controlAsk.value = null;
+      }
+      return;
+    }
+    const pid = monitor.processDetails?.process.pid ?? monitor.processDetailsPid;
+    if (pid === null) {
+      return;
+    }
+    const ok =
+      action === "stop"
+        ? await monitor.stopProcess(props.session.id, pid)
+        : action === "reload"
+          ? await monitor.reloadProcess(props.session.id, pid)
+          : await monitor.restartProcess(props.session.id, pid);
+    if (ok) {
+      ui.notify(
+        "success",
+        action === "stop" ? `已停止 PID ${pid}` : action === "reload" ? `已重载 PID ${pid}` : `已重启 PID ${pid}`,
+      );
+      controlAsk.value = null;
+    }
+  } finally {
+    controlBusy.value = false;
+  }
+}
+
 function requestKill(process: HostProcess, signal: "TERM" | "KILL"): void {
   killing.value = process;
   killSignal.value = signal;
@@ -225,7 +495,12 @@ function filterProcesses(items: HostProcess[], needle: string): HostProcess[] {
   return items.filter(
     (item) =>
       item.command.toLowerCase().includes(q) ||
+      (item.name?.toLowerCase().includes(q) ?? false) ||
+      (item.image?.toLowerCase().includes(q) ?? false) ||
+      (item.program?.toLowerCase().includes(q) ?? false) ||
       item.user.toLowerCase().includes(q) ||
+      item.label.toLowerCase().includes(q) ||
+      item.kind.toLowerCase().includes(q) ||
       String(item.pid).includes(q),
   );
 }
@@ -237,6 +512,14 @@ function sortProcesses(items: HostProcess[], key: ProcCol, dir: "asc" | "desc"):
 
 function compareProcess(left: HostProcess, right: HostProcess, key: ProcCol): number {
   switch (key) {
+    case "kind":
+      return left.label.localeCompare(right.label);
+    case "name": {
+      // A blank is not "before a": unnamed rows sort after every named one.
+      const l = rowName(left).primary || "\u{10FFFF}";
+      const r = rowName(right).primary || "\u{10FFFF}";
+      return l.localeCompare(r);
+    }
     case "pid":
       return left.pid - right.pid;
     case "user":
@@ -254,17 +537,24 @@ function compareProcess(left: HostProcess, right: HostProcess, key: ProcCol): nu
   }
 }
 
-function filterConnections(items: HostConnection[], needle: string): HostConnection[] {
+function filterConnections(
+  items: HostConnection[],
+  needle: string,
+  pid: number | null = null,
+): HostConnection[] {
+  const scoped = pid === null ? items : items.filter((item) => item.pid === pid);
   const q = needle.trim().toLowerCase();
   if (q === "") {
-    return items;
+    return scoped;
   }
-  return items.filter(
+  return scoped.filter(
     (item) =>
       item.localAddress.toLowerCase().includes(q) ||
       item.remoteAddress.toLowerCase().includes(q) ||
       (item.process ?? "").toLowerCase().includes(q) ||
-      item.state.toLowerCase().includes(q),
+      item.state.toLowerCase().includes(q) ||
+      connectionState(item).toLowerCase().includes(q) ||
+      (item.pid !== null && String(item.pid).includes(q)),
   );
 }
 </script>
@@ -284,7 +574,13 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
               v-model="query"
               class="input search"
               type="search"
-              :placeholder="currentTab === 'processes' ? '搜索 PID / 用户 / 命令' : '搜索地址、进程、状态'"
+              :placeholder="
+                currentTab === 'processes'
+                  ? '搜索 PID / 用户 / 命令 / 类型'
+                  : socketPid !== null
+                    ? '在这份列表里再搜地址或状态'
+                    : '搜索地址、进程、状态'
+              "
             />
             <label v-if="currentTab === 'processes'" class="auto">
               自动刷新
@@ -326,8 +622,36 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
             <p v-if="asOfLabel" class="as-of muted">{{ asOfLabel }}</p>
           </div>
 
-          <p v-if="monitor.inspectError" class="error">{{ monitor.inspectError.message }}</p>
+          <p v-if="monitor.inspectError" class="error">{{ daemonErrorMessage(monitor.inspectError) }}</p>
 
+          <div
+            v-if="currentTab === 'processes' && monitor.watches.length"
+            class="watch-list"
+            aria-label="已开启告警"
+          >
+            <p class="watch-list-title">已开启告警</p>
+            <div v-for="watch in monitor.watches" :key="watch.id" class="watch-row">
+              <span class="watch-label">{{ watch.label }}</span>
+              <span class="muted mono">{{ watch.target.split("\n")[0] }}</span>
+              <span v-if="channels.nameOf(watch.channelId)" class="watch-channel muted">
+                → {{ channels.nameOf(watch.channelId) }}
+              </span>
+              <button
+                type="button"
+                class="act"
+                :disabled="monitor.watchBusy"
+                @click="void monitor.disableWatch(session.id, watch.id)"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+
+          <p v-if="currentTab === 'processes' && runtimeNotice" class="runtime-notice" role="status">
+            容器的名称和镜像读不到：{{ runtimeNotice }}。在主机设置里填上登录用户的 sudo 密码，或给它配置免密 sudo，刷新后即可显示；把登录用户加进 docker 组也行，但要重连才生效。
+          </p>
+
+          <div class="workspace">
           <div class="table-wrap scroll-y">
             <table v-if="currentTab === 'processes'" class="proc-table">
               <thead>
@@ -389,6 +713,15 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
                       @change="togglePid(process.pid)"
                     />
                   </td>
+                  <td v-if="columnOn('kind')">
+                    <span class="kind" :data-family="process.family">{{ process.label }}</span>
+                  </td>
+                  <td v-if="columnOn('name')" class="name" :title="rowNameTitle(process)">
+                    <span class="name-primary">{{ rowName(process).primary }}</span>
+                    <span v-if="rowName(process).secondary" class="name-secondary muted">
+                      {{ rowName(process).secondary }}
+                    </span>
+                  </td>
                   <td v-if="columnOn('pid')" class="mono">{{ process.pid }}</td>
                   <td v-if="columnOn('user')">{{ process.user }}</td>
                   <td v-if="columnOn('state')">
@@ -399,6 +732,15 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
                   <td v-if="columnOn('start')" class="mono">{{ formatProcessStart(process.etimeSecs) }}</td>
                   <td v-if="columnOn('command')" class="cmd" :title="process.command">{{ process.command }}</td>
                   <td class="actions-col" @click.stop>
+                    <button type="button" class="act" @click="openDetails(process)">详情</button>
+                    <button
+                      v-if="process.containerId"
+                      type="button"
+                      class="act"
+                      @click="openContainer(process.containerId)"
+                    >
+                      容器
+                    </button>
                     <button type="button" class="act" @click="requestKill(process, 'TERM')">结束</button>
                     <button type="button" class="act act--kill" @click="requestKill(process, 'KILL')">
                       强制结束
@@ -408,37 +750,78 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
               </tbody>
             </table>
 
-            <table v-else class="proc-table">
-              <thead>
-                <tr>
-                  <th>协议</th>
-                  <th>本端</th>
-                  <th>对端</th>
-                  <th>状态</th>
-                  <th>PID</th>
-                  <th>进程</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-if="filteredConnections.length === 0">
-                  <td colspan="6" class="muted">没有匹配的连接</td>
-                </tr>
-                <tr
-                  v-for="(item, index) in filteredConnections"
-                  :key="`${item.protocol}-${item.localAddress}-${index}`"
-                >
-                  <td class="mono">{{ item.protocol }}</td>
-                  <td class="mono">{{ item.localAddress }}</td>
-                  <td class="mono">{{ item.remoteAddress }}</td>
-                  <td>
-                    <span v-if="item.listen" class="stat">LISTEN</span>
-                    <span v-else>{{ item.state }}</span>
-                  </td>
-                  <td class="mono">{{ item.pid ?? "-" }}</td>
-                  <td>{{ item.process ?? "-" }}</td>
-                </tr>
-              </tbody>
-            </table>
+            <div v-else class="socket-pane">
+              <p v-if="socketPid !== null" class="focus-bar">
+                只看 {{ socketFocusLabel }} 谁在听、谁连上来了
+                <button type="button" class="act" @click="showAllSockets">显示这台机器全部连接</button>
+              </p>
+              <table class="proc-table">
+                <thead>
+                  <tr>
+                    <th>协议</th>
+                    <th>本机地址</th>
+                    <th>对方地址</th>
+                    <th>状态</th>
+                    <th>PID</th>
+                    <th>进程</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-if="filteredConnections.length === 0">
+                    <td colspan="6" class="muted">
+                      {{ socketPid !== null ? "这个进程当前没有套接字" : "没有匹配的连接" }}
+                    </td>
+                  </tr>
+                  <tr
+                    v-for="(item, index) in filteredConnections"
+                    :key="`${item.protocol}-${item.localAddress}-${index}`"
+                  >
+                    <td class="mono">{{ item.protocol }}</td>
+                    <td class="mono">{{ item.localAddress }}</td>
+                    <td class="mono">{{ item.remoteAddress || "—" }}</td>
+                    <td>
+                      <span :class="item.listen ? 'stat' : undefined">{{ connectionState(item) }}</span>
+                    </td>
+                    <td class="mono">{{ item.pid ?? "-" }}</td>
+                    <td>{{ item.process ?? "-" }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <ContainerDetailPane
+            v-if="monitor.detailPane === 'container'"
+            :session-id="session.id"
+            :details="monitor.containerDetails"
+            :loading="monitor.containerDetailsLoading"
+            :error="monitor.containerDetailsError ? daemonErrorMessage(monitor.containerDetailsError) : null"
+            @close="monitor.clearProcessDetails()"
+            @back="monitor.showProcessPane()"
+            @restart="requestContainerRestart"
+            @stop="requestContainerStop"
+            @open-process="openMember"
+            @open-path="openRemotePath"
+          />
+          <ProcessDetailPane
+            v-else-if="monitor.processDetails !== null || monitor.processDetailsLoading || monitor.processDetailsError"
+            :session-id="session.id"
+            :details="monitor.processDetails"
+            :loading="monitor.processDetailsLoading"
+            :error="monitor.processDetailsError ? daemonErrorMessage(monitor.processDetailsError) : null"
+            :pid="monitor.processDetailsPid"
+            :label="monitor.processDetailsLabel"
+            :name="monitor.processDetailsName"
+            :program="monitor.processDetailsProgram"
+            :image="monitor.processDetailsImage"
+            @close="monitor.clearProcessDetails()"
+            @restart="requestRestart"
+            @stop="requestStop"
+            @reload="requestReload"
+            @kill="requestPaneKill"
+            @open-container="openContainer"
+            @open-path="openRemotePath"
+            @show-connections="showConnections"
+          />
           </div>
         </section>
       </div>
@@ -458,6 +841,17 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
       :busy="killBusy"
       @confirm="confirmKill"
       @cancel="killing = null"
+    />
+    <ConfirmDialog
+      :open="controlAsk !== null"
+      :title="controlTitle"
+      :message="controlMessage"
+      :detail="controlHint"
+      :confirm-label="controlLabel"
+      danger
+      :busy="controlBusy"
+      @confirm="confirmControl"
+      @cancel="controlAsk = null"
     />
   </Teleport>
 </template>
@@ -531,6 +925,38 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
   font-family: var(--font-mono);
 }
 
+.watch-list {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 var(--space-2);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.watch-list-title {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.watch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.watch-label {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.watch-channel {
+  font-size: 11px;
+}
+
 .tabs {
   display: flex;
   gap: 2px;
@@ -551,10 +977,41 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
   color: var(--accent);
 }
 
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 0;
+}
+
 .table-wrap {
   min-height: 0;
   border-radius: var(--radius-sm);
   background: var(--surface-code);
+}
+
+.socket-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.focus-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--state-info-soft);
+  color: var(--state-info);
+  font-size: 12px;
+}
+
+.focus-bar .act {
+  color: inherit;
+  font-weight: 700;
 }
 
 .proc-table {
@@ -575,7 +1032,8 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
 .proc-table th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  /* Above sticky action cells so the column picker is not covered by 结束. */
+  z-index: 3;
   color: var(--text-muted);
   background: var(--surface-code);
   font-size: 11px;
@@ -612,6 +1070,52 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
   white-space: nowrap;
 }
 
+.name {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name-primary {
+  font-weight: 600;
+}
+
+.name-secondary {
+  margin-left: 6px;
+  font-size: 11px;
+}
+
+.runtime-notice {
+  margin: 0 0 var(--space-2);
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--state-warn-soft);
+  color: var(--state-warn);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.kind {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.kind[data-family="runtime"] { background: var(--state-info-soft); color: var(--state-info); }
+.kind[data-family="container"] { background: var(--state-done-soft); color: var(--state-done); }
+.kind[data-family="engine"] { background: var(--state-done-soft); color: var(--state-done); }
+.kind[data-family="web"] { background: var(--accent-soft); color: var(--accent); }
+.kind[data-family="data"] { background: var(--state-running-soft); color: var(--state-running); }
+.kind[data-family="queue"] { background: var(--state-warn-soft); color: var(--state-warn); }
+.kind[data-family="app"] { background: var(--state-info-soft); color: var(--state-info); }
+.kind[data-family="os"] { background: var(--surface-sunken); color: var(--text-muted); }
+
 .stat {
   display: inline-flex;
   align-items: center;
@@ -628,13 +1132,14 @@ function filterConnections(items: HostConnection[], needle: string): HostConnect
 .actions-col {
   position: sticky;
   right: 0;
-  z-index: 2;
+  z-index: 1;
   background: var(--surface-code);
   text-align: right;
   white-space: nowrap;
 }
 
 .proc-table th.actions-col {
+  z-index: 4;
   cursor: default;
 }
 

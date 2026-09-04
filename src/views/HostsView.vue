@@ -4,7 +4,7 @@ import { useRouter } from "vue-router";
 
 import { api } from "../api/client";
 import { toDaemonError } from "../api/errors";
-import type { CreateHostParams, Host } from "../api/generated";
+import type { CreateHostParams, Host, HostId, ProcessWatch } from "../api/generated";
 import EmptyState from "../components/EmptyState.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
 import HostFormDialog from "../components/HostFormDialog.vue";
@@ -33,6 +33,7 @@ const router = useRouter();
 const formOpen = ref(false);
 const editing = ref<Host | null>(null);
 const deleting = ref<Host | null>(null);
+const deleteWatches = ref<ProcessWatch[]>([]);
 const busy = ref(false);
 const connectingId = ref<string | null>(null);
 const openingFilesId = ref<string | null>(null);
@@ -192,6 +193,49 @@ async function openFiles(host: Host): Promise<void> {
   }
 }
 
+function liveConnectedSession(hostId: HostId) {
+  return (
+    sshSessions.sessions.find(
+      (session) => session.hostId === hostId && session.state === "connected",
+    ) ?? null
+  );
+}
+
+const deleteDetail = computed(() => {
+  const parts = ["已保存的凭据会一并从系统凭据库中删除；连到这台主机的会话会被关闭。"];
+  const watches = deleteWatches.value;
+  if (watches.length === 0) {
+    return parts[0] ?? "";
+  }
+  const names = watches.map((item) => item.label).join("、");
+  const host = deleting.value;
+  const live = host !== null && liveConnectedSession(host.id) !== null;
+  if (live) {
+    parts.push(`已开启的告警（${names}）会先从这台服务器卸下。`);
+  } else {
+    parts.push(`本机还记着告警（${names}）。远端 cron 得先连上这台机器才能卸下，否则删除会被拒绝。`);
+  }
+  return parts.join(" ");
+});
+
+async function requestDelete(host: Host): Promise<void> {
+  deleting.value = host;
+  deleteWatches.value = [];
+  try {
+    const result = await api.listProcessWatches({ sessionId: null, hostId: host.id });
+    if (deleting.value?.id === host.id) {
+      deleteWatches.value = result.items;
+    }
+  } catch {
+    // Listing watches is advisory; deletion can still proceed.
+  }
+}
+
+function cancelDelete(): void {
+  deleting.value = null;
+  deleteWatches.value = [];
+}
+
 async function confirmDelete(): Promise<void> {
   const host = deleting.value;
   if (host === null) {
@@ -199,8 +243,11 @@ async function confirmDelete(): Promise<void> {
   }
   busy.value = true;
   try {
+    // The daemon unwinds the remote cron jobs and closes the sessions as part
+    // of the delete, and refuses it outright when it cannot reach the host.
     await hosts.remove(host.id);
     deleting.value = null;
+    deleteWatches.value = [];
   } catch (caught) {
     ui.reportError(toDaemonError(caught), "删除失败");
   } finally {
@@ -340,7 +387,7 @@ async function retryLoad(): Promise<void> {
                 {{ openingFilesId === host.id ? "打开中…" : "文件" }}
               </button>
               <button type="button" class="button" @click="openEdit(host)">编辑</button>
-              <button type="button" class="button button--danger" @click="deleting = host">
+              <button type="button" class="button button--danger" @click="requestDelete(host)">
                 删除
               </button>
             </td>
@@ -376,12 +423,12 @@ async function retryLoad(): Promise<void> {
       :open="deleting !== null"
       title="删除主机"
       :message="`确定删除主机「${deleting?.name ?? ''}」吗？`"
-      detail="已保存的凭据会一并从系统凭据库中删除；正在运行的会话不受影响。"
+      :detail="deleteDetail"
       confirm-label="删除"
       danger
       :busy="busy"
       @confirm="confirmDelete"
-      @cancel="deleting = null"
+      @cancel="cancelDelete"
     />
   </section>
 </template>

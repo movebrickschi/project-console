@@ -6,6 +6,7 @@ use russh::{ChannelMsg, client::Handle};
 use tokio::time::timeout;
 
 use super::connect::TrustOnFirstUse;
+use super::elevate::SUDO_REJECTED_MARKER;
 
 pub(crate) struct ExecOutput {
     pub status: u32,
@@ -17,13 +18,33 @@ impl ExecOutput {
     pub(crate) fn stdout_text(&self) -> String {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
+
+    /// Everything the script wrote to stderr except the sudo-rejection
+    /// marker, which is for the daemon rather than the operator.
+    pub(crate) fn stderr_text(&self) -> String {
+        let text = String::from_utf8_lossy(&self.stderr);
+        if !text.contains(SUDO_REJECTED_MARKER) {
+            return text.into_owned();
+        }
+        text.lines()
+            .filter(|line| line.trim() != SUDO_REJECTED_MARKER)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Whether the script reported that sudo turned the stored password down.
+    pub(crate) fn sudo_rejected(&self) -> bool {
+        String::from_utf8_lossy(&self.stderr)
+            .lines()
+            .any(|line| line.trim() == SUDO_REJECTED_MARKER)
+    }
 }
 
 /// Quotes a value for POSIX `sh` single quotes.
 pub(crate) fn posix_single_quote(value: &str) -> String {
     let mut quoted = String::from("'");
-    for part in value.split('\'') {
-        if quoted.len() > 1 {
+    for (index, part) in value.split('\'').enumerate() {
+        if index > 0 {
             quoted.push_str("'\\''");
         }
         quoted.push_str(part);
@@ -90,12 +111,43 @@ async fn exec_inner(
 
 #[cfg(test)]
 mod tests {
-    use super::posix_single_quote;
+    use super::{ExecOutput, SUDO_REJECTED_MARKER, posix_single_quote};
+
+    #[test]
+    fn the_rejection_marker_is_seen_by_the_daemon_and_hidden_from_the_operator() {
+        let output = ExecOutput {
+            status: 1,
+            stdout: Vec::new(),
+            stderr: format!("Sorry, try again.\n{SUDO_REJECTED_MARKER}\nsudo: 1 incorrect password attempt\n")
+                .into_bytes(),
+        };
+        assert!(output.sudo_rejected());
+        assert_eq!(
+            output.stderr_text(),
+            "Sorry, try again.\nsudo: 1 incorrect password attempt"
+        );
+
+        let plain = ExecOutput {
+            status: 1,
+            stdout: Vec::new(),
+            stderr: b"kill: permission denied\n".to_vec(),
+        };
+        assert!(!plain.sudo_rejected());
+        assert_eq!(plain.stderr_text(), "kill: permission denied\n");
+    }
 
     #[test]
     fn quotes_values_that_contain_spaces_and_quotes() {
         assert_eq!(posix_single_quote("abc"), "'abc'");
         assert_eq!(posix_single_quote("a b"), "'a b'");
         assert_eq!(posix_single_quote("a'b"), "'a'\\''b'");
+    }
+
+    #[test]
+    fn keeps_leading_and_lone_quotes() {
+        assert_eq!(posix_single_quote("'abc"), "''\\''abc'");
+        assert_eq!(posix_single_quote("'"), "''\\'''");
+        assert_eq!(posix_single_quote("''"), "''\\'''\\'''");
+        assert_eq!(posix_single_quote(""), "''");
     }
 }

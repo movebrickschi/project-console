@@ -149,6 +149,45 @@ describe("sshSessions store", () => {
     sink.dispose();
   });
 
+  it("writes chunks that arrived during a replay once it finishes", async () => {
+    const fixtures = setup();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fixtures.host.setHandlers({
+      "ssh.attach": async () => {
+        await gate;
+        const result: AttachSshSessionResult = {
+          session: sampleSshSession({ id: SESSION_ID, lastSeq: 1 }),
+          chunks: [chunk(1, "a")],
+          firstAvailableSeq: 1,
+          more: false,
+        };
+        return result;
+      },
+    });
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useSshSessionsStore();
+    await store.ensureLoaded();
+
+    const sink = collectSink(store);
+    await flushPromises();
+
+    // The session keeps talking while the replay is still in flight; those
+    // bytes are the tail of the burst and must not be thrown away.
+    fixtures.host.emitEvent(dataEvent(chunk(2, "b")));
+    await flushPromises();
+    expect(sink.received()).toBe("");
+
+    release();
+    await flushPromises();
+
+    expect(sink.received()).toBe("ab");
+    sink.dispose();
+  });
+
   it("splits large input into bounded write calls", async () => {
     const fixtures = setup();
     const connection = useConnectionStore();

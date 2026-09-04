@@ -161,6 +161,10 @@ impl DaemonClient {
     pub fn stop(&self) {
         self.inner.stopped.store(true, Ordering::Release);
         self.inner.wake.notify_waiters();
+        // `notify_waiters` only reaches tasks already parked. The stored permit
+        // from `notify_one` also covers a supervisor caught between two waits,
+        // which would otherwise sit on a live connection until it dropped.
+        self.inner.wake.notify_one();
     }
 
     /// Sends one request and waits for its correlated response.
@@ -389,27 +393,31 @@ async fn supervise(inner: Arc<Inner>) {
         inner.set_state(state, attempt, None);
 
         match establish(&inner).await {
-            Ok(closed) => {
+            Ok(mut closed) => {
                 attempt = 0;
                 ever_connected = true;
-                tokio::select! {
-                    _ = closed => {
-                        inner.drop_connection();
-                        if inner.stopped() {
-                            break;
-                        }
-                        info!("daemon connection closed; reconnecting");
-                        inner.set_state(
-                            ConnectionState::Reconnecting,
-                            0,
-                            Some("the daemon connection closed".to_owned()),
-                        );
-                    }
-                    () = inner.wake.notified(), if inner.stopped() => {
-                        inner.drop_connection();
+                // A `stop` while the session is healthy has to be acted on here;
+                // waiting for the daemon to hang up would leave the GUI holding
+                // a connection it has already given up on.
+                loop {
+                    if inner.stopped() {
                         break;
                     }
+                    tokio::select! {
+                        _ = &mut closed => break,
+                        () = inner.wake.notified() => {}
+                    }
                 }
+                inner.drop_connection();
+                if inner.stopped() {
+                    break;
+                }
+                info!("daemon connection closed; reconnecting");
+                inner.set_state(
+                    ConnectionState::Reconnecting,
+                    0,
+                    Some("the daemon connection closed".to_owned()),
+                );
             }
             Err(error) => {
                 attempt = attempt.saturating_add(1);
@@ -451,9 +459,17 @@ async fn establish(inner: &Arc<Inner>) -> Result<oneshot::Receiver<()>, ClientEr
     let published = read_runtime_info(inner.config.paths.runtime_file());
 
     if let Some(runtime) = published.clone() {
-        check_protocol(&runtime)?;
         match transport::connect(&runtime.endpoint, CONNECT_TIMEOUT).await {
-            Ok(stream) => return handshake(inner, runtime, stream).await,
+            // Something answers, so this record describes the daemon actually
+            // in charge and a version mismatch is a real incompatibility.
+            Ok(stream) => {
+                check_protocol(&runtime)?;
+                return handshake(inner, runtime, stream).await;
+            }
+            // Nothing is listening: the record outlived its daemon. The version
+            // it names is then meaningless, so it must not be allowed to fail
+            // the attempt — a record left by an older build would otherwise
+            // wedge the GUI until someone deleted the file by hand.
             Err(error) => debug!(%error, "published daemon endpoint is unavailable"),
         }
     }

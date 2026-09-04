@@ -24,6 +24,10 @@ export default defineConfig({
         replacement: fileURLToPath(new URL("./src/test/tauri-window.ts", import.meta.url)),
       },
       {
+        find: "@tauri-apps/plugin-clipboard-manager",
+        replacement: fileURLToPath(new URL("./src/test/tauri-clipboard.ts", import.meta.url)),
+      },
+      {
         find: "@tauri-apps/plugin-dialog",
         replacement: fileURLToPath(new URL("./src/test/tauri-dialog.ts", import.meta.url)),
       },

@@ -29,7 +29,7 @@ pub use diagnostics::{
 pub use error::{DaemonError, DaemonResult};
 pub use server::{DaemonShutdown, RunningDaemon};
 pub use storage::{
-    CommandDeleteOutcome, CommandRepository, HostRepository, ProjectRepository, Repositories,
-    RunRepository, SettingsRepository, SshKnownHostRepository, Storage, StorageError,
-    TerminalHistoryRepository,
+    CommandDeleteOutcome, CommandRepository, HostRepository, NotifyChannelRepository,
+    ProcessWatchRepository, ProjectRepository, Repositories, RunRepository, SettingsRepository,
+    SshKnownHostRepository, Storage, StorageError, TerminalHistoryRepository,
 };

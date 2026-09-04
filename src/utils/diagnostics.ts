@@ -50,6 +50,8 @@ export interface DiagnosticsReport {
     healthMessage: string | null;
   } | null;
   settings: Settings | null;
+  /** How many DingTalk channels exist; `null` when the list was never read. */
+  notifyChannelCount: number | null;
   totals: {
     projects: number;
     archivedProjects: number;
@@ -85,6 +87,7 @@ export interface DiagnosticsInput {
   info: DaemonInfo | null;
   health: DaemonHealth | null;
   settings: Settings | null;
+  notifyChannelCount?: number | null;
   projects: Project[];
   commands: Command[];
   runs: Run[];
@@ -127,7 +130,9 @@ export function buildDiagnostics(input: DiagnosticsInput): DiagnosticsReport {
             health: input.health?.state ?? null,
             healthMessage: input.health?.message ?? null,
           },
+    // Channel names and webhooks stay out: the count is all support needs.
     settings: input.settings,
+    notifyChannelCount: input.notifyChannelCount ?? null,
     totals: {
       projects: input.projects.length,
       archivedProjects: input.projects.filter((project) => project.archived).length,

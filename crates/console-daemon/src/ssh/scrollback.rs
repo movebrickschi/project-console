@@ -39,6 +39,22 @@ impl ScrollbackBuffer {
         self.chunks.front().map(|chunk| chunk.seq)
     }
 
+    /// Lowers the budget to `limit_bytes` and evicts down to it right away.
+    ///
+    /// A session that has ended will never produce another byte, but its tab
+    /// stays until the operator dismisses it, so the full buffer would sit in
+    /// the daemon indefinitely. Keeping the tail preserves what the terminal
+    /// needs to show — the last screens and the error that ended it.
+    pub(crate) fn shrink_to(&mut self, limit_bytes: usize) {
+        self.limit_bytes = self.limit_bytes.min(limit_bytes);
+        while self.total_bytes > self.limit_bytes && self.chunks.len() > 1 {
+            if let Some(evicted) = self.chunks.pop_front() {
+                self.total_bytes -= evicted.data_base64.len();
+            }
+        }
+        self.chunks.shrink_to_fit();
+    }
+
     /// Returns retained chunks after `after_seq`, capped to `byte_limit` of
     /// encoded payload per call. The boolean reports whether more remain.
     pub(crate) fn chunks_after(
@@ -101,6 +117,22 @@ mod tests {
         buffer.push(chunk(1, "aaaa"));
         buffer.push(chunk(2, "bbbbbbbbbb"));
         assert_eq!(buffer.first_available_seq(), Some(2));
+    }
+
+    #[test]
+    fn shrinking_keeps_the_tail_and_holds_the_smaller_budget() {
+        let mut buffer = ScrollbackBuffer::new(usize::MAX);
+        buffer.push(chunk(1, "aaaa"));
+        buffer.push(chunk(2, "bbbb"));
+        buffer.push(chunk(3, "cccc"));
+
+        buffer.shrink_to(4);
+        assert_eq!(buffer.first_available_seq(), Some(3));
+
+        // The lowered budget stays lowered; a later shrink cannot raise it.
+        buffer.shrink_to(usize::MAX);
+        buffer.push(chunk(4, "dddd"));
+        assert_eq!(buffer.first_available_seq(), Some(4));
     }
 
     #[test]

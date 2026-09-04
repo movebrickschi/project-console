@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 
 use console_proto::HostProcess;
 
+use super::elevate::{SUDO_REJECTED_NOTICE, sudo_prelude};
+use super::process_kind::{classify, display_name, program_of, same_container_id};
+
 /// Counters from `/proc/stat` (or the Windows equivalent).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct CpuCounters {
@@ -53,6 +56,9 @@ pub(crate) struct RawSample {
     pub disk_io: Vec<(String, u64, u64)>,
     pub nics: Vec<(String, u64, u64)>,
     pub processes: Vec<HostProcess>,
+    /// The container runtime is installed but refused to list containers;
+    /// names and images in `processes` are therefore missing.
+    pub runtime_notice: Option<String>,
     pub error: Option<String>,
 }
 
@@ -89,6 +95,10 @@ pub(crate) fn parse_pcm1(text: &str) -> RawSample {
         };
     }
     let mut sample = RawSample::default();
+    // `(id, name, image)` from the container runtime, overlaid once every
+    // process is known since the listing may arrive before or after them.
+    let mut containers: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut runtime_failures: Vec<String> = Vec::new();
     for raw_line in text.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line == "PCM1" {
@@ -154,7 +164,10 @@ pub(crate) fn parse_pcm1(text: &str) -> RawSample {
                     && let (Ok(total), Ok(used), Ok(avail)) =
                         (total.parse(), used.parse(), avail.parse())
                 {
-                    let fstype = parts.next().and_then(non_empty).filter(|value| value != "-");
+                    let fstype = parts
+                        .next()
+                        .and_then(non_empty)
+                        .filter(|value| value != "-");
                     let device = parts
                         .next()
                         .and_then(non_empty)
@@ -175,9 +188,7 @@ pub(crate) fn parse_pcm1(text: &str) -> RawSample {
                     (parts.next(), parts.next(), parts.next())
                     && let (Ok(read), Ok(write)) = (read.parse(), write.parse())
                 {
-                    sample
-                        .disk_io
-                        .push((normalize_device(name), read, write));
+                    sample.disk_io.push((normalize_device(name), read, write));
                 }
             }
             "P" => {
@@ -185,11 +196,92 @@ pub(crate) fn parse_pcm1(text: &str) -> RawSample {
                     sample.processes.push(process);
                 }
             }
+            "CN" => {
+                let mut parts = rest.split_whitespace();
+                if let (Some(id), Some(name)) = (parts.next(), parts.next())
+                    && let Some(name) = non_empty(name.trim_start_matches('/'))
+                {
+                    containers.push((id.to_owned(), name, parts.next().and_then(non_empty)));
+                }
+            }
+            "CNE" => {
+                if let Some(failure) = describe_runtime_failure(rest) {
+                    runtime_failures.push(failure);
+                }
+            }
             "E" if !rest.is_empty() => sample.error = Some(rest.to_owned()),
             _ => {}
         }
     }
+    if !containers.is_empty() {
+        for process in &mut sample.processes {
+            let Some(container_id) = process.container_id.as_deref() else {
+                continue;
+            };
+            if let Some((_, name, image)) = containers
+                .iter()
+                .find(|(id, _, _)| same_container_id(id, container_id))
+            {
+                process.name = Some(name.clone());
+                process.image = image.clone();
+            }
+        }
+    }
+    // A runtime that answered makes another one's refusal moot: the names
+    // are there. Only when nothing answered is the blank column worth a note.
+    if containers.is_empty()
+        && !runtime_failures.is_empty()
+        && sample
+            .processes
+            .iter()
+            .any(|process| process.container_id.is_some())
+    {
+        sample.runtime_notice = Some(runtime_failures.join("; "));
+    }
     sample
+}
+
+/// Turns a `CNE <runtime> <exit status> <stderr>` report into a sentence the
+/// operator can act on. The stderr is the last attempt's: sudo's complaint
+/// when the login user was refused and sudo was tried, the runtime's own when
+/// there was no sudo to try.
+fn describe_runtime_failure(rest: &str) -> Option<String> {
+    let mut parts = rest.splitn(3, ' ');
+    let runtime = parts.next().filter(|value| !value.is_empty())?;
+    let status = parts.next().unwrap_or("");
+    let stderr = parts.next().map(str::trim).unwrap_or("");
+    let lowered = stderr.to_ascii_lowercase();
+    let reason = if lowered.contains("incorrect password")
+        || lowered.contains("try again")
+        || lowered.contains("no password was provided")
+    {
+        format!("{runtime} refused the login user and {SUDO_REJECTED_NOTICE}")
+    } else if lowered.contains("not in the sudoers") || lowered.contains("not allowed to execute")
+    {
+        format!("{runtime} refused the login user, who is not allowed to run it through sudo")
+    } else if lowered.contains("a password is required") {
+        format!(
+            "{runtime} refused the login user (not in the docker group) and sudo wants a password: store the sudo password in the host settings, or allow passwordless sudo"
+        )
+    } else if lowered.contains("must have a tty") || lowered.contains("requiretty") {
+        format!(
+            "{runtime} refused the login user (not in the docker group) and sudo insists on a terminal (requiretty), so the daemon cannot elevate"
+        )
+    } else if lowered.contains("permission denied") {
+        format!(
+            "the login user may not talk to {runtime} (not in the docker group, and there is no sudo to fall back on)"
+        )
+    } else if status == "124" {
+        format!("{runtime} ps did not answer within 5s")
+    } else if lowered.contains("cannot connect") || lowered.contains("is the docker daemon running")
+    {
+        format!("{runtime} is installed but its daemon is not running")
+    } else if !stderr.is_empty() {
+        format!("{runtime} ps failed: {stderr}")
+    } else {
+        format!("{runtime} ps failed with exit status {status}")
+    };
+    Some(reason)
 }
 
 pub(crate) fn cpu_percent_milli(previous: CpuCounters, current: CpuCounters) -> Option<u32> {
@@ -273,7 +365,7 @@ fn parse_cpu(rest: &str) -> Option<CpuCounters> {
 }
 
 fn parse_process(rest: &str) -> Option<HostProcess> {
-    let mut parts = rest.splitn(9, ' ');
+    let mut parts = rest.splitn(10, ' ');
     let pid = parts.next()?.parse().ok()?;
     let ppid = parts.next()?.parse().ok();
     let user = parts.next().unwrap_or("-").to_owned();
@@ -283,18 +375,33 @@ fn parse_process(rest: &str) -> Option<HostProcess> {
     let state = parts.next().unwrap_or("?").to_owned();
     let eighth = parts.next().unwrap_or("-");
     let ninth = parts.next();
-    let (etime_secs, command) = if eighth.bytes().all(|byte| byte.is_ascii_digit()) {
-        (
-            eighth.parse().ok(),
-            ninth.unwrap_or("-").trim().to_owned(),
-        )
+    let tenth = parts.next();
+    let (etime_secs, cgroup, command) = if eighth.bytes().all(|byte| byte.is_ascii_digit()) {
+        match (ninth, tenth) {
+            (Some(marker), Some(command)) if looks_like_cgroup(marker) => (
+                eighth.parse().ok(),
+                non_dash(marker),
+                command.trim().to_owned(),
+            ),
+            (Some(first), Some(rest)) => (
+                eighth.parse().ok(),
+                None,
+                format!("{first} {rest}").trim().to_owned(),
+            ),
+            (Some(command), None) => (eighth.parse().ok(), None, command.trim().to_owned()),
+            (None, _) => (eighth.parse().ok(), None, "-".to_owned()),
+        }
     } else {
-        let command = match ninth {
-            Some(rest) => format!("{eighth} {rest}"),
-            None => eighth.to_owned(),
+        let command = match (ninth, tenth) {
+            (Some(mid), Some(rest)) => format!("{eighth} {mid} {rest}"),
+            (Some(rest), None) => format!("{eighth} {rest}"),
+            (None, _) => eighth.to_owned(),
         };
-        (None, command.trim().to_owned())
+        (None, None, command.trim().to_owned())
     };
+    let (info, container_id, unit) = classify(&command, cgroup.as_deref());
+    let name = display_name(&command, &info, unit.as_deref());
+    let program = program_of(&command, &info);
     Some(HostProcess {
         pid,
         ppid,
@@ -305,7 +412,39 @@ fn parse_process(rest: &str) -> Option<HostProcess> {
         state,
         etime_secs,
         command,
+        kind: info.kind.to_owned(),
+        family: info.family,
+        label: info.label.to_owned(),
+        name,
+        program,
+        image: None,
+        container_id,
+        unit,
     })
+}
+
+fn non_dash(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed == "-" {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn looks_like_cgroup(value: &str) -> bool {
+    if value == "-" || value.ends_with(".service") {
+        return true;
+    }
+    for prefix in ["docker-", "libpod-", "crio-", "cri-containerd-"] {
+        if let Some(rest) = value.strip_prefix(prefix) {
+            let hex_len = rest.chars().take_while(|ch| ch.is_ascii_hexdigit()).count();
+            if hex_len >= 12 {
+                return true;
+            }
+        }
+    }
+    value.len() >= 12 && value.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
 fn parse_milli(value: &str) -> Option<u32> {
@@ -428,7 +567,7 @@ if command -v ps >/dev/null 2>&1; then
     pid=$1; ppid=$2; user=$3; cpu=$4; mem=$5; rss=$6; st=$7; et=$8;
     $1=$2=$3=$4=$5=$6=$7=$8="";
     sub(/^ +/, "", $0);
-    printf "P %s %s %s %s %s %d %s %s %s\n", pid, ppid, user, cpu, mem, rss*1024, st, et, $0
+    printf "P %s %s %s %s %s %d %s %s - %s\n", pid, ppid, user, cpu, mem, rss*1024, st, et, $0
   }'
 fi
 "#;
@@ -472,23 +611,95 @@ try {
     $cmd = $_.ProcessName
     $etime = 0
     if ($_.StartTime) { $etime = [int]((Get-Date) - $_.StartTime).TotalSeconds }
-    Write-Output ("P " + $_.Id + " 0 " + $_.StartInfo.UserName + " 0 0 " + $rss + " R " + $etime + " " + $cmd)
+    Write-Output ("P " + $_.Id + " 0 " + $_.StartInfo.UserName + " 0 0 " + $rss + " R " + $etime + " - " + $cmd)
   }
 } catch {
   Write-Output ("E " + $_.Exception.Message)
 }
 "#;
 
-/// Full process listing (POSIX).
-pub(crate) const POSIX_PROCESSES: &str = r#"
+/// Full process listing (POSIX). The container runtime is asked through the
+/// `ctr` helper, with the host's sudo password when one is stored.
+pub(crate) fn posix_processes_script(sudo_password: Option<&str>) -> String {
+    let prelude = sudo_prelude(sudo_password);
+    format!("{POSIX_PROCESSES}{prelude}{CONTAINER_LISTING}")
+}
+
+const POSIX_PROCESSES: &str = r#"
 if command -v ps >/dev/null 2>&1; then
   ps -eo pid=,ppid=,user=,pcpu=,pmem=,rss=,stat=,etimes=,args= --sort=-pcpu 2>/dev/null | awk 'NR<=400 {
     pid=$1; ppid=$2; user=$3; cpu=$4; mem=$5; rss=$6; st=$7; et=$8;
     $1=$2=$3=$4=$5=$6=$7=$8="";
     sub(/^ +/, "", $0);
-    printf "P %s %s %s %s %s %d %s %s %s\n", pid, ppid, user, cpu, mem, rss*1024, st, et, $0
+    printf "P %s %s %s %s %s %d %s %s ", pid, ppid, user, cpu, mem, rss*1024, st, et
+    cg="-"; svc=""
+    cgfile="/proc/" pid "/cgroup"
+    while ((getline cgline < cgfile) > 0) {
+      if (cg == "-") {
+        if (match(cgline, /docker-[0-9a-f]+/)) {
+          tok=substr(cgline, RSTART, RLENGTH)
+          if (length(tok) >= 19) cg=tok
+        }
+        if (cg == "-" && match(cgline, /\/docker\/[0-9a-f]+/)) {
+          tok=substr(cgline, RSTART + 8, RLENGTH - 8)
+          if (length(tok) >= 12) cg="docker-" tok
+        }
+        if (cg == "-" && match(cgline, /libpod-[0-9a-f]+/)) {
+          tok=substr(cgline, RSTART, RLENGTH)
+          if (length(tok) >= 19) cg=tok
+        }
+        if (cg == "-" && match(cgline, /\/libpod\/[0-9a-f]+/)) {
+          tok=substr(cgline, RSTART + 8, RLENGTH - 8)
+          if (length(tok) >= 12) cg="libpod-" tok
+        }
+        if (cg == "-" && match(cgline, /crio-[0-9a-f]+/)) {
+          tok=substr(cgline, RSTART, RLENGTH)
+          if (length(tok) >= 17) cg=tok
+        }
+        if (cg == "-" && match(cgline, /\/crio\/[0-9a-f]+/)) {
+          tok=substr(cgline, RSTART + 6, RLENGTH - 6)
+          if (length(tok) >= 12) cg="crio-" tok
+        }
+        if (cg == "-" && match(cgline, /cri-containerd-[0-9a-f]+/)) {
+          tok=substr(cgline, RSTART, RLENGTH)
+          if (length(tok) >= 27) cg=tok
+        }
+      }
+      if (svc == "") {
+        nseg = split(cgline, segs, "/")
+        for (si = nseg; si >= 1; si--) {
+          if (segs[si] ~ /\.service$/ && segs[si] !~ /^user@/) { svc = segs[si]; break }
+        }
+      }
+    }
+    close(cgfile)
+    if (cg == "-" && svc != "") cg=svc
+    printf "%s %s\n", cg, $0
   }'
 fi
+"#;
+
+/// Container names and images cannot be read from /proc; only the runtime
+/// knows them. One listing per runtime present, so every process of a
+/// container can be labelled with what an operator called it rather than a
+/// hex id. A runtime that refuses reports why on a `CNE` line, quoting what
+/// the last attempt — sudo's, when it got that far — said on stderr.
+const CONTAINER_LISTING: &str = r#"
+if command -v timeout >/dev/null 2>&1; then
+  wrap="timeout 5"
+else
+  wrap=""
+fi
+for bin in docker podman; do
+  command -v "$bin" >/dev/null 2>&1 || continue
+  out=$(ctr $wrap "$bin" ps --no-trunc --format '{{.ID}} {{.Names}} {{.Image}}')
+  rc=$?
+  if [ $rc -eq 0 ]; then
+    printf '%s\n' "$out" | awk 'NF>=2 { print "CN", $1, $2, $3 }'
+  else
+    printf 'CNE %s %s %s\n' "$bin" "$rc" "$(head -c 400 "$pc_err" 2>/dev/null | tr '\n\r' '  ')"
+  fi
+done
 "#;
 
 /// Listening sockets plus established connections (POSIX).
@@ -524,10 +735,10 @@ fi
 
 /// Directory listing used by the terminal path picker.
 pub(crate) fn posix_list_paths_command(path: &str) -> String {
-    let quoted = super::exec::posix_single_quote(path);
+    let target = posix_target_expression(path);
     format!(
         r#"
-target={quoted}
+target={target}
 if [ ! -e "$target" ]; then
   echo "E missing"
   exit 0
@@ -553,7 +764,33 @@ fi
     )
 }
 
-pub(crate) fn parse_path_listing(text: &str) -> (String, Vec<console_proto::RemotePathEntry>) {
+/// Shell expression for `path`. The picker asks for `~` whenever the prompt has
+/// not revealed a working directory yet, so `~` and `~/…` expand against the
+/// host's `$HOME`; anything else is single-quoted verbatim.
+fn posix_target_expression(path: &str) -> String {
+    let path = path.trim();
+    if path.is_empty() || path == "~" {
+        return "\"$HOME\"".to_owned();
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return format!("\"$HOME\"/{}", super::exec::posix_single_quote(rest));
+    }
+    super::exec::posix_single_quote(path)
+}
+
+/// Parses the picker script's output. An `E <reason>` line is the script
+/// reporting that it could not list anything, which callers must surface
+/// rather than show as an empty `/`.
+pub(crate) fn parse_path_listing(
+    text: &str,
+) -> Result<(String, Vec<console_proto::RemotePathEntry>), String> {
+    if let Some(reason) = text
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("E "))
+    {
+        return Err(reason.trim().to_owned());
+    }
     let mut path = "/".to_owned();
     let mut entries = Vec::new();
     for raw in text.lines() {
@@ -583,7 +820,7 @@ pub(crate) fn parse_path_listing(text: &str) -> (String, Vec<console_proto::Remo
         }
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
-    (path, entries)
+    Ok((path, entries))
 }
 
 pub(crate) fn parse_connections(text: &str) -> Vec<console_proto::HostConnection> {
@@ -641,8 +878,10 @@ fn join_posix(base: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::elevate::sh_check::assert_parses;
     use super::{
-        CpuCounters, cpu_percent_milli, parse_connections, parse_path_listing, parse_pcm1,
+        CpuCounters, POSIX_COLLECTOR, cpu_percent_milli, parse_connections, parse_path_listing,
+        parse_pcm1, posix_list_paths_command, posix_processes_script,
     };
 
     #[test]
@@ -688,6 +927,167 @@ P 1 0 root 1.5 0.2 4096 Ss systemd
         assert_eq!(sample.processes[0].pid, 42);
         assert_eq!(sample.processes[0].etime_secs, Some(123));
         assert_eq!(sample.processes[0].command, "systemd --user");
+    }
+
+    #[test]
+    fn docker_compose_command_is_not_a_cgroup() {
+        let text = "PCM1\nP 42 1 root 0.0 0.1 1024 S 10 docker-compose up\n";
+        let sample = parse_pcm1(text);
+        assert_eq!(sample.processes[0].command, "docker-compose up");
+        assert_eq!(sample.processes[0].container_id, None);
+        assert_eq!(sample.processes[0].kind, "process");
+    }
+
+    #[test]
+    fn ten_field_cgroup_and_command() {
+        let text = "PCM1\nP 42 1 root 0.0 0.1 1024 S 10 - docker-compose up -d\n";
+        let sample = parse_pcm1(text);
+        assert_eq!(sample.processes[0].command, "docker-compose up -d");
+        assert_eq!(sample.processes[0].etime_secs, Some(10));
+        assert_eq!(sample.processes[0].container_id, None);
+    }
+
+    #[test]
+    fn ten_field_docker_v2_cgroup_keeps_nginx_kind() {
+        let text =
+            "PCM1\nP 9 1 root 0.1 0.1 1024 S 5 docker-0123456789abcdef nginx: worker process\n";
+        let sample = parse_pcm1(text);
+        assert_eq!(sample.processes[0].command, "nginx: worker process");
+        assert_eq!(sample.processes[0].kind, "nginx");
+        assert_eq!(
+            sample.processes[0].container_id.as_deref(),
+            Some("0123456789ab")
+        );
+    }
+
+    #[test]
+    fn ten_field_docker_v1_token_parses_container_id() {
+        let text =
+            "PCM1\nP 9 1 root 0.1 0.1 1024 S 5 docker-abcdef0123456789 nginx: worker process\n";
+        let sample = parse_pcm1(text);
+        assert_eq!(
+            sample.processes[0].container_id.as_deref(),
+            Some("abcdef012345")
+        );
+        assert_eq!(sample.processes[0].kind, "nginx");
+    }
+
+    #[test]
+    fn container_names_overlay_processes_by_id_whatever_the_order() {
+        let text = "PCM1\n\
+            P 9 1 root 0.1 0.1 1024 S 5 docker-0123456789abcdef nginx: worker process\n\
+            P 10 1 root 0.1 0.1 1024 S 5 docker-fedcba9876543210 java -jar /opt/app.jar\n\
+            P 11 1 root 0.1 0.1 1024 S 5 - /usr/local/bin/myapp --port 80\n\
+            CN 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef /shop-nginx nginx:1.25-alpine\n\
+            CN fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 billing\n";
+        let sample = parse_pcm1(text);
+        // The runtime's name replaces whatever the command line suggested; the
+        // image sits beside the program rather than replacing it.
+        assert_eq!(sample.processes[0].name.as_deref(), Some("shop-nginx"));
+        assert_eq!(
+            sample.processes[0].image.as_deref(),
+            Some("nginx:1.25-alpine")
+        );
+        assert_eq!(sample.processes[0].program.as_deref(), Some("nginx"));
+        assert_eq!(sample.processes[1].name.as_deref(), Some("billing"));
+        assert_eq!(sample.processes[1].image, None);
+        assert_eq!(sample.processes[1].program.as_deref(), Some("app.jar"));
+        // Outside a container the command line is all there is.
+        assert_eq!(sample.processes[2].name.as_deref(), Some("myapp"));
+        assert_eq!(sample.processes[2].program.as_deref(), Some("myapp"));
+        assert_eq!(sample.runtime_notice, None);
+    }
+
+    #[test]
+    fn a_refusing_runtime_is_explained_only_when_it_left_containers_unnamed() {
+        let denied = "PCM1\n\
+            P 9 1 root 0.1 0.1 1024 S 5 docker-0123456789abcdef nginx: worker process\n\
+            CNE docker 1 permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock\n";
+        let sample = parse_pcm1(denied);
+        assert_eq!(sample.processes[0].name.as_deref(), Some("worker"));
+        assert!(
+            sample
+                .runtime_notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("docker group")),
+            "{:?}",
+            sample.runtime_notice
+        );
+
+        let timed_out = "PCM1\n\
+            P 9 1 root 0.1 0.1 1024 S 5 docker-0123456789abcdef nginx: worker process\n\
+            CNE docker 124 \n";
+        assert!(
+            parse_pcm1(timed_out)
+                .runtime_notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("within 5s"))
+        );
+
+        // No container processes on the host: nothing was missing, no note.
+        let irrelevant = "PCM1\n\
+            P 11 1 root 0.1 0.1 1024 S 5 - /usr/local/bin/myapp\n\
+            CNE docker 1 permission denied\n";
+        assert_eq!(parse_pcm1(irrelevant).runtime_notice, None);
+
+        // podman answered, so docker's refusal changes nothing.
+        let covered = "PCM1\n\
+            P 9 1 root 0.1 0.1 1024 S 5 docker-0123456789abcdef nginx: worker process\n\
+            CNE docker 1 permission denied\n\
+            CN 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef web nginx:1\n";
+        let sample = parse_pcm1(covered);
+        assert_eq!(sample.processes[0].name.as_deref(), Some("web"));
+        assert_eq!(sample.runtime_notice, None);
+    }
+
+    #[test]
+    fn sudo_outcomes_are_told_apart_in_the_notice() {
+        let notice = |stderr: &str| {
+            parse_pcm1(&format!(
+                "PCM1\nP 9 1 root 0.1 0.1 1024 S 5 docker-0123456789abcdef nginx: worker process\nCNE docker 1 {stderr}\n"
+            ))
+            .runtime_notice
+            .expect("a refused runtime leaves a notice")
+        };
+        // sudo -n asked for a password: the operator can store one.
+        assert!(
+            notice("sudo: a password is required").contains("store the sudo password"),
+            "{}",
+            notice("sudo: a password is required")
+        );
+        // The stored one was wrong.
+        let rejected = notice("Sorry, try again.  sudo: no password was provided  sudo: 1 incorrect password attempt");
+        assert!(rejected.contains("rejected the stored sudo password"), "{rejected}");
+        // The login user may not sudo at all.
+        let barred = notice("deploy is not in the sudoers file.  This incident will be reported.");
+        assert!(barred.contains("not allowed to run it through sudo"), "{barred}");
+        // sudo wants a terminal the exec channel does not have.
+        let tty = notice("sudo: sorry, you must have a tty to run sudo");
+        assert!(tty.contains("requiretty"), "{tty}");
+    }
+
+    #[test]
+    fn the_listing_script_asks_the_runtime_through_the_sudo_helper() {
+        let script = posix_processes_script(None);
+        assert!(script.contains("ps -eo pid=,ppid="), "{script}");
+        assert!(script.contains("{{.ID}} {{.Names}} {{.Image}}"), "{script}");
+        assert!(script.contains("out=$(ctr $wrap \"$bin\" ps"), "{script}");
+        assert!(script.contains("sudo -n \"$@\" </dev/null"), "{script}");
+        assert!(script.contains("printf 'CNE %s %s %s\\n'"), "{script}");
+        assert!(script.contains("PC_SUDO_PW=''"), "{script}");
+        // The helper must be defined before the listing that calls it.
+        let helper = script.find("ctr() {").expect("helper");
+        let listing = script.find("out=$(ctr").expect("listing");
+        assert!(helper < listing, "{script}");
+
+        let with_password = posix_processes_script(Some("s3cret"));
+        assert!(with_password.contains("PC_SUDO_PW='s3cret'"), "{with_password}");
+        assert!(with_password.contains("sudo -S -p ''"), "{with_password}");
+        assert_parses(
+            "processes.sh",
+            &posix_processes_script(Some("it's a $ecret `x`")),
+        );
+        assert_parses("collector.sh", POSIX_COLLECTOR);
     }
 
     #[test]
@@ -739,11 +1139,29 @@ DS vda1 2048 4096
 
     #[test]
     fn path_listing_splits_dirs_and_files() {
-        let (path, entries) = parse_path_listing("DIR /var\nD log\nF motd\n");
+        let (path, entries) = parse_path_listing("DIR /var\nD log\nF motd\n").unwrap();
         assert_eq!(path, "/var");
         assert_eq!(entries[0].name, "log");
         assert!(entries[0].is_dir);
         assert_eq!(entries[1].path, "/var/motd");
+    }
+
+    #[test]
+    fn path_listing_reports_script_errors() {
+        assert_eq!(parse_path_listing("E missing\n"), Err("missing".to_owned()));
+        // A file that happens to start with "E " is still a file.
+        let (_, entries) = parse_path_listing("DIR /tmp\nF E note\n").unwrap();
+        assert_eq!(entries[0].name, "E note");
+    }
+
+    #[test]
+    fn path_picker_expands_tilde_against_home() {
+        assert!(posix_list_paths_command("~").contains("target=\"$HOME\"\n"));
+        assert!(posix_list_paths_command("").contains("target=\"$HOME\"\n"));
+        assert!(posix_list_paths_command("~/srv/app").contains("target=\"$HOME\"/'srv/app'\n"));
+        // Only a leading `~` is special; a literal path stays quoted.
+        assert!(posix_list_paths_command("/opt/~x").contains("target='/opt/~x'\n"));
+        assert!(posix_list_paths_command("~user").contains("target='~user'\n"));
     }
 
     #[test]

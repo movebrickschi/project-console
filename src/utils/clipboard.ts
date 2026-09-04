@@ -1,3 +1,5 @@
+import { readHostClipboardText } from "../api/clipboard";
+
 /** Best-effort clipboard write for a desktop webview. */
 export async function writeClipboard(text: string): Promise<boolean> {
   try {
@@ -8,8 +10,18 @@ export async function writeClipboard(text: string): Promise<boolean> {
   }
 }
 
-/** Best-effort clipboard read; returns null when the OS denies access. */
+/**
+ * Best-effort clipboard read; returns null when no text can be read.
+ *
+ * The host is asked first because the webview's own read is denied in the
+ * packaged app. The browser API remains as the fallback for running the UI in
+ * a plain browser during development.
+ */
 export async function readClipboard(): Promise<string | null> {
+  const hosted = await readHostClipboardText();
+  if (hosted !== null) {
+    return hosted;
+  }
   try {
     return await navigator.clipboard.readText();
   } catch {

@@ -9,6 +9,15 @@ use std::{env, path::PathBuf};
 use serde::Serialize;
 use tracing::debug;
 
+/// Passed by the login entry so the app comes up in the tray. Logging in is a
+/// request to have the services running, not to be handed a window.
+pub const HIDDEN_FLAG: &str = "--hidden";
+
+/// Whether this process was started by the login entry rather than by hand.
+pub fn started_hidden() -> bool {
+    env::args().skip(1).any(|arg| arg == HIDDEN_FLAG)
+}
+
 /// Value name under the per-user `Run` key.
 #[cfg(windows)]
 const ENTRY_NAME: &str = "ProjectConsole";
@@ -47,6 +56,12 @@ fn executable() -> Result<PathBuf, AutostartError> {
         .map_err(|error| AutostartError::failed(format!("无法定位当前程序路径：{error}")))
 }
 
+/// The exact command line the login entry holds when the setting is on.
+#[cfg(windows)]
+fn login_command() -> Result<String, AutostartError> {
+    Ok(format!("\"{}\" {HIDDEN_FLAG}", executable()?.display()))
+}
+
 /// Adds or removes the login entry so it matches `enabled`.
 #[cfg(windows)]
 pub fn apply(enabled: bool) -> Result<(), AutostartError> {
@@ -72,7 +87,7 @@ pub fn apply(enabled: bool) -> Result<(), AutostartError> {
     }
 
     // Quoted so a path containing spaces is not split into program plus args.
-    let command = format!("\"{}\"", executable()?.display());
+    let command = login_command()?;
     run.set_value(ENTRY_NAME, &command)
         .map_err(|error| AutostartError::failed(format!("无法写入登录启动项：{error}")))?;
     debug!(%command, "registered the login entry");
@@ -106,8 +121,12 @@ pub fn is_enabled() -> Result<bool, AutostartError> {
             )));
         }
     };
-    let expected = format!("\"{}\"", executable()?.display());
-    Ok(stored.trim() == expected)
+    // An entry written by an older build lacks the hidden flag; it still starts
+    // this executable, so the setting reads as on and gets the flag added the
+    // next time it is toggled.
+    let executable = format!("\"{}\"", executable()?.display());
+    let stored = stored.trim();
+    Ok(stored == executable || stored == format!("{executable} {HIDDEN_FLAG}"))
 }
 
 #[cfg(not(windows))]

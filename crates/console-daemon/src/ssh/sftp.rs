@@ -39,7 +39,7 @@ use crate::ssh::SshError;
 use crate::ssh::archive::{pack_tar_gz, remove_file_silent, temp_archive, unpack_tar_gz};
 use crate::ssh::connect::{TrustOnFirstUse, authenticate, connect_with_retry};
 use crate::ssh::exec::{exec_command, posix_single_quote};
-use crate::ssh::secret::{HostSecretStore, SecretError};
+use crate::ssh::secret::{HostSecretStore, SecretError, SecretKind};
 use crate::storage::{HostRepository, SshKnownHostRepository, StorageError};
 
 /// Overall budget for connecting, authenticating and opening the subsystem.
@@ -82,6 +82,8 @@ pub(crate) enum SftpError {
     Local(String),
     #[error("the file exceeds the in-app edit limit")]
     FileTooLarge { size: u64, limit: u64 },
+    #[error("the file changed on the host since it was read")]
+    Conflict { modified_at: Option<UtcTimestamp> },
     #[error(transparent)]
     Storage(#[from] StorageError),
     #[error("credential store failure: {0}")]
@@ -170,7 +172,7 @@ impl SftpSessionManager {
             .await?
             .ok_or_else(|| SftpError::HostNotFound(host_id.clone()))?;
 
-        let secret = self.inner.secrets.get(host_id).await?;
+        let secret = self.inner.secrets.get(host_id, SecretKind::Login).await?;
         if host.auth_method == SshAuthMethod::Password && secret.is_none() {
             return Err(SftpError::MissingSecret);
         }
@@ -310,18 +312,23 @@ impl SftpSessionManager {
         Ok((bytes, size, mtime_timestamp(&meta)))
     }
 
-    /// Replaces a file's contents through a temporary sibling file.
+    /// Replaces a file's contents through a temporary sibling file and returns
+    /// the resulting size and mtime.
     ///
     /// 步骤：写入同目录临时文件 → `rename` 到目标。SFTP v3 的 RENAME 在目标
     /// 已存在时会失败（协议不允许覆盖），此时先删除目标再重试 rename。这在
     /// 「删除成功、rename 失败」之间留有一个非原子窗口，但临时文件始终保有
     /// 完整内容，绝不会出现半截文件——这是 v3 协议下能做到的最好保证。
+    ///
+    /// `expected_modified_at` 是编辑器上次读到/写出的 mtime：不一致说明文件
+    /// 在此期间被别人改过，返回 [`SftpError::Conflict`] 而不是覆盖。
     pub(crate) async fn write_file(
         &self,
         session_id: &SftpSessionId,
         path: &str,
         bytes: &[u8],
-    ) -> SftpOpResult<()> {
+        expected_modified_at: Option<&UtcTimestamp>,
+    ) -> SftpOpResult<(u64, Option<UtcTimestamp>)> {
         if bytes.len() as u64 > SFTP_EDIT_LIMIT_BYTES {
             return Err(SftpError::FileTooLarge {
                 size: bytes.len() as u64,
@@ -331,10 +338,30 @@ impl SftpSessionManager {
         let (link, home) = self.connected(session_id)?;
         let resolved = resolve_path(&link.sftp, home.as_deref(), path).await?;
         let temporary = temporary_sibling(&resolved);
+        // The rename below replaces the inode, so whatever mode and owner the
+        // original had must be carried over by hand; otherwise an executable
+        // script or a 0600 secret comes back as the server's umask default.
+        let original = link.sftp.metadata(resolved.clone()).await.ok();
+        if let (Some(expected), Some(meta)) = (expected_modified_at, original.as_ref()) {
+            let current = mtime_timestamp(meta);
+            if current.as_ref() != Some(expected) {
+                return Err(SftpError::Conflict {
+                    modified_at: current,
+                });
+            }
+        }
 
+        let mut create_attrs = FileAttributes::empty();
+        if let Some(mode) = original.as_ref().and_then(|meta| meta.permissions) {
+            create_attrs.permissions = Some(mode & 0o7777);
+        }
         let mut file = link
             .sftp
-            .create(temporary.clone())
+            .open_with_flags_and_attributes(
+                temporary.clone(),
+                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+                create_attrs,
+            )
             .await
             .map_err(|error| SftpError::Remote(format!("creating {temporary}: {error}")))?;
         let written: Result<(), russh_sftp::client::error::Error> = async {
@@ -347,26 +374,21 @@ impl SftpSessionManager {
             let _ = link.sftp.remove_file(temporary.clone()).await;
             return Err(SftpError::Remote(format!("writing {temporary}: {error}")));
         }
+        if let Some(meta) = original.as_ref() {
+            restore_attributes(&link.sftp, &temporary, meta).await;
+        }
 
-        if link
-            .sftp
-            .rename(temporary.clone(), resolved.clone())
+        rename_into_place(&link.sftp, &temporary, &resolved)
             .await
-            .is_ok()
-        {
-            return Ok(());
-        }
-        // 目标已存在导致 rename 被拒：删除目标后重试一次。
-        if let Err(error) = link.sftp.remove_file(resolved.clone()).await {
-            let _ = link.sftp.remove_file(temporary.clone()).await;
-            return Err(SftpError::Remote(format!("replacing {resolved}: {error}")));
-        }
-        if let Err(error) = link.sftp.rename(temporary.clone(), resolved.clone()).await {
-            return Err(SftpError::Remote(format!(
-                "renaming {temporary} to {resolved}: {error} (the new contents remain at {temporary})"
-            )));
-        }
-        Ok(())
+            .map_err(SftpError::Remote)?;
+        let written = link.sftp.metadata(resolved.clone()).await.ok();
+        Ok((
+            written
+                .as_ref()
+                .and_then(|meta| meta.size)
+                .unwrap_or(bytes.len() as u64),
+            written.as_ref().and_then(mtime_timestamp),
+        ))
     }
 
     /// Deletes a file or symlink directly, or a directory recursively.
@@ -548,6 +570,20 @@ impl SftpSessionManager {
         Ok(())
     }
 
+    /// Closes every session to `host_id`; used when the host is deleted.
+    pub(crate) async fn close_host_sessions(&self, host_id: &HostId) {
+        let session_ids: Vec<SftpSessionId> = lock(&self.inner.sessions)
+            .iter()
+            .filter(|(_, entry)| entry.shared.snapshot().host_id == *host_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for session_id in session_ids {
+            if let Err(error) = self.close(&session_id).await {
+                warn!(%error, session = %session_id, "closing a session of a deleted host failed");
+            }
+        }
+    }
+
     /// Ends every session; called once during daemon shutdown.
     pub(crate) async fn shutdown(&self) {
         let entries: Vec<SessionEntry> = lock(&self.inner.sessions)
@@ -701,13 +737,69 @@ async fn run_establish(
     if let Err(error) = inner.hosts.touch_last_connected(&host.id, utc_now()).await {
         warn!(%error, "failed to record the host connection time");
     }
+    watch_link(&inner, &shared).await;
+}
+
+/// How often a connected session checks that its SSH transport is still up.
+const LINK_POLL: Duration = Duration::from_secs(1);
+
+/// Unlike a terminal, an SFTP session has no channel being pumped, so nothing
+/// would notice the server going away (or the keepalive giving up) until the
+/// next file operation failed. This keeps the session task alive after connect
+/// to flip the state as soon as the transport closes. Ends when the manager
+/// clears the link on `close`.
+async fn watch_link(inner: &ManagerInner, shared: &SessionShared) {
+    loop {
+        tokio::time::sleep(LINK_POLL).await;
+        let Some(link) = lock(&shared.link).clone() else {
+            return;
+        };
+        if !link.handle.is_closed() {
+            continue;
+        }
+        let was_connected = {
+            let mut slot = lock(&shared.link);
+            let live = slot.is_some() && lock(&shared.info).state == SshSessionState::Connected;
+            if live {
+                *slot = None;
+            }
+            live
+        };
+        if was_connected {
+            fail_session(
+                inner,
+                shared,
+                "the SSH connection was lost; reopen the file manager to reconnect".to_owned(),
+            );
+        }
+        return;
+    }
 }
 
 /// Streams one local file to the remote host, reporting progress.
+///
+/// The bytes land in a hidden sibling and only replace the destination once the
+/// whole file is there. Writing straight onto the destination would truncate it
+/// the instant the transfer began, so a dropped connection halfway through left
+/// the host holding a ruined file and no way back.
 async fn run_upload(
     link: &SftpLink,
     transfer: &mut SftpTransfer,
     events: &DomainEventBus,
+) -> Result<(), String> {
+    let temporary = temporary_sibling(&transfer.remote_path);
+    if let Err(error) = stream_upload(link, transfer, events, &temporary).await {
+        let _ = remote_remove(link, &temporary).await;
+        return Err(error);
+    }
+    rename_into_place(&link.sftp, &temporary, &transfer.remote_path).await
+}
+
+async fn stream_upload(
+    link: &SftpLink,
+    transfer: &mut SftpTransfer,
+    events: &DomainEventBus,
+    temporary: &str,
 ) -> Result<(), String> {
     let mut local = tokio::fs::File::open(&transfer.local_path)
         .await
@@ -715,7 +807,7 @@ async fn run_upload(
     let mut remote = link
         .sftp
         .open_with_flags(
-            transfer.remote_path.clone(),
+            temporary.to_owned(),
             OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
         )
         .await
@@ -741,8 +833,7 @@ async fn run_upload(
     remote
         .shutdown()
         .await
-        .map_err(|error| format!("finalizing {}: {error}", transfer.remote_path))?;
-    Ok(())
+        .map_err(|error| format!("finalizing {}: {error}", transfer.remote_path))
 }
 
 /// Streams one remote file to local disk, reporting progress.
@@ -790,8 +881,16 @@ async fn run_pack_upload(
     events: &DomainEventBus,
 ) -> Result<(), String> {
     let archive = temp_archive("pc-pack-up")?;
-    let source = std::path::Path::new(&transfer.local_path);
-    let packed = pack_tar_gz(source, &archive)?;
+    // Compressing a directory tree is CPU- and disk-bound for as long as it
+    // takes; it must not sit on a runtime worker where every other session
+    // would queue behind it.
+    let packed = {
+        let source = std::path::PathBuf::from(&transfer.local_path);
+        let archive = archive.clone();
+        tokio::task::spawn_blocking(move || pack_tar_gz(&source, &archive))
+            .await
+            .map_err(|error| format!("packing task failed: {error}"))??
+    };
     transfer.total_bytes = Some(packed);
     publish_progress(events, transfer, &mut Instant::now());
 
@@ -867,9 +966,16 @@ async fn run_pack_download(
         remove_file_silent(&local_archive);
         return Err(error);
     }
-    unpack_tar_gz(&local_archive, std::path::Path::new(&transfer.local_path))?;
+    let unpacked = {
+        let archive = local_archive.clone();
+        let destination = std::path::PathBuf::from(&transfer.local_path);
+        tokio::task::spawn_blocking(move || unpack_tar_gz(&archive, &destination))
+            .await
+            .map_err(|error| format!("unpacking task failed: {error}"))
+            .and_then(|result| result)
+    };
     remove_file_silent(&local_archive);
-    Ok(())
+    unpacked
 }
 
 async fn remote_remove(link: &SftpLink, path: &str) -> Result<(), String> {
@@ -877,6 +983,36 @@ async fn remote_remove(link: &SftpLink, path: &str) -> Result<(), String> {
         .remove_file(path.to_owned())
         .await
         .map_err(|error| format!("removing {path}: {error}"))
+}
+
+/// Moves a completed temporary file onto its destination.
+///
+/// SFTP v3 的 RENAME 在目标已存在时会失败（协议不允许覆盖），此时先删除目标
+/// 再重试。这在「删除成功、rename 失败」之间留有一个非原子窗口，但临时文件
+/// 始终保有完整内容，绝不会出现半截文件——这是 v3 协议下能做到的最好保证。
+async fn rename_into_place(
+    sftp: &SftpSession,
+    temporary: &str,
+    destination: &str,
+) -> Result<(), String> {
+    if sftp
+        .rename(temporary.to_owned(), destination.to_owned())
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    if let Err(error) = sftp.remove_file(destination.to_owned()).await {
+        let _ = sftp.remove_file(temporary.to_owned()).await;
+        return Err(format!("replacing {destination}: {error}"));
+    }
+    sftp.rename(temporary.to_owned(), destination.to_owned())
+        .await
+        .map_err(|error| {
+            format!(
+                "renaming {temporary} to {destination}: {error} (the new contents remain at {temporary})"
+            )
+        })
 }
 
 /// Publishes a running-progress event, throttled per transfer.
@@ -937,6 +1073,33 @@ async fn delete_recursive(sftp: &SftpSession, root: &str) -> SftpOpResult<()> {
         stack.extend(subdirectories.into_iter().map(|child| (child, false)));
     }
     Ok(())
+}
+
+/// Copies mode and ownership from `original` onto the freshly written
+/// `temporary` before it is renamed into place. The mode was already requested
+/// at create time, but the server applies its umask there, so an explicit
+/// chmod pins the exact bits. Ownership usually needs privileges the login
+/// lacks; it is attempted on its own so a refusal cannot undo the chmod.
+async fn restore_attributes(sftp: &SftpSession, temporary: &str, original: &FileAttributes) {
+    if let Some(mode) = original.permissions {
+        let attrs = FileAttributes {
+            permissions: Some(mode & 0o7777),
+            ..FileAttributes::empty()
+        };
+        if let Err(error) = sftp.set_metadata(temporary.to_owned(), attrs).await {
+            warn!(%error, path = temporary, "could not restore the file mode");
+        }
+    }
+    if let (Some(uid), Some(gid)) = (original.uid, original.gid) {
+        let attrs = FileAttributes {
+            uid: Some(uid),
+            gid: Some(gid),
+            ..FileAttributes::empty()
+        };
+        if let Err(error) = sftp.set_metadata(temporary.to_owned(), attrs).await {
+            debug!(%error, path = temporary, "could not restore the file owner");
+        }
+    }
 }
 
 /// Expands `~` against the session home, then canonicalizes on the server.

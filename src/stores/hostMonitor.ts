@@ -6,10 +6,18 @@ import { toDaemonError, type DaemonError } from "../api/errors";
 import type {
   HostConnection,
   HostId,
+  HostLogSource,
   HostMonitorSnapshot,
+  HostContainerDetails,
   HostProcess,
+  HostProcessDetails,
+  NotifyChannelId,
+  ProcessWatch,
+  ProcessWatchId,
   SshSessionId,
 } from "../api/generated";
+import { daemonErrorMessage } from "../api/errors";
+import { watchMatchesDetails } from "../utils/processWatch";
 import { emptySeries, pushSample, type MonitorSeries } from "../utils/hostMonitor";
 import { useConnectionStore } from "./connection";
 
@@ -43,10 +51,38 @@ export const useHostMonitorStore = defineStore("hostMonitor", () => {
   const series = reactive(new Map<SshSessionId, MonitorSeries>());
   const selectedNics = reactive(new Map<HostId, string[]>());
   const processes = ref<HostProcess[]>([]);
+  /** Why container names/images are missing from `processes`, when they are. */
+  const runtimeNotice = ref<string | null>(null);
   const connections = ref<HostConnection[]>([]);
   const inspectError = ref<DaemonError | null>(null);
   const inspectLoading = ref(false);
   const inspectAsOf = ref<string | null>(null);
+  const processDetails = ref<HostProcessDetails | null>(null);
+  const processDetailsLoading = ref(false);
+  const processDetailsError = ref<DaemonError | null>(null);
+  const processDetailsPid = ref<number | null>(null);
+  const processDetailsLabel = ref<string | null>(null);
+  /** The list row's name, program and image, so the pane has a headline before the inspect lands. */
+  const processDetailsName = ref<string | null>(null);
+  const processDetailsProgram = ref<string | null>(null);
+  const processDetailsImage = ref<string | null>(null);
+  const containerDetails = ref<HostContainerDetails | null>(null);
+  const containerDetailsLoading = ref(false);
+  const containerDetailsError = ref<DaemonError | null>(null);
+  const detailPane = ref<"process" | "container" | null>(null);
+  const logView = ref<{ source: HostLogSource; target: string; title: string; text: string } | null>(
+    null,
+  );
+  const logLoading = ref(false);
+  const logError = ref<string | null>(null);
+  const logFollow = ref(true);
+  const watches = ref<ProcessWatch[]>([]);
+  const watchBusy = ref(false);
+  const watchError = ref<string | null>(null);
+  let watchesSessionId: SshSessionId | null = null;
+  let containerSeq = 0;
+  let inspectSeq = 0;
+  let logSeq = 0;
 
   function applySnapshot(snapshot: HostMonitorSnapshot): void {
     snapshots.set(snapshot.sessionId, snapshot);
@@ -116,11 +152,67 @@ export const useHostMonitorStore = defineStore("hostMonitor", () => {
     try {
       const result = await api.listHostProcesses({ sessionId });
       processes.value = result.items;
+      runtimeNotice.value = result.runtimeNotice ?? null;
       inspectAsOf.value = new Date().toISOString();
     } catch (caught) {
       inspectError.value = toDaemonError(caught);
     } finally {
       inspectLoading.value = false;
+    }
+  }
+
+  async function loadWatches(sessionId: SshSessionId): Promise<void> {
+    if (watchesSessionId !== sessionId) {
+      // Another host's watches must not match a same-named target here.
+      watches.value = [];
+      watchError.value = null;
+      watchesSessionId = sessionId;
+    }
+    try {
+      const result = await api.listProcessWatches({ sessionId, hostId: null });
+      if (watchesSessionId === sessionId) {
+        watches.value = result.items;
+      }
+    } catch {
+      // Listing watches is advisory; the process table stays usable.
+    }
+  }
+
+  function watchForDetails(details: HostProcessDetails | null): ProcessWatch | null {
+    return watches.value.find((item) => watchMatchesDetails(item, details)) ?? null;
+  }
+
+  async function enableWatch(
+    sessionId: SshSessionId,
+    pid: number,
+    channelId: NotifyChannelId,
+  ): Promise<boolean> {
+    watchBusy.value = true;
+    watchError.value = null;
+    try {
+      await api.watchHostProcess({ sessionId, pid, channelId });
+      await loadWatches(sessionId);
+      return true;
+    } catch (caught) {
+      watchError.value = daemonErrorMessage(toDaemonError(caught));
+      return false;
+    } finally {
+      watchBusy.value = false;
+    }
+  }
+
+  async function disableWatch(sessionId: SshSessionId, watchId: ProcessWatchId): Promise<boolean> {
+    watchBusy.value = true;
+    watchError.value = null;
+    try {
+      await api.unwatchHostProcess({ sessionId, watchId });
+      await loadWatches(sessionId);
+      return true;
+    } catch (caught) {
+      watchError.value = daemonErrorMessage(toDaemonError(caught));
+      return false;
+    } finally {
+      watchBusy.value = false;
     }
   }
 
@@ -134,6 +226,237 @@ export const useHostMonitorStore = defineStore("hostMonitor", () => {
       inspectError.value = toDaemonError(caught);
     } finally {
       inspectLoading.value = false;
+    }
+  }
+
+  async function inspectProcess(
+    sessionId: SshSessionId,
+    pid: number,
+    label?: string,
+    name?: string | null,
+    program?: string | null,
+    image?: string | null,
+  ): Promise<boolean> {
+    const seq = ++inspectSeq;
+    processDetailsPid.value = pid;
+    processDetailsLabel.value = label ?? null;
+    processDetailsName.value = name ?? null;
+    processDetailsProgram.value = program ?? null;
+    processDetailsImage.value = image ?? null;
+    processDetailsLoading.value = true;
+    processDetailsError.value = null;
+    detailPane.value = "process";
+    if (processDetails.value?.process.pid !== pid) {
+      processDetails.value = null;
+    }
+    clearLog();
+    try {
+      const result = await api.inspectHostProcess({ sessionId, pid });
+      if (seq !== inspectSeq) {
+        return false;
+      }
+      processDetails.value = result.details;
+      processDetailsError.value = null;
+      detailPane.value = "process";
+      return true;
+    } catch (caught) {
+      if (seq !== inspectSeq) {
+        return false;
+      }
+      processDetailsError.value = toDaemonError(caught);
+      processDetails.value = null;
+      return false;
+    } finally {
+      if (seq === inspectSeq) {
+        processDetailsLoading.value = false;
+      }
+    }
+  }
+
+  function clearProcessDetails(): void {
+    inspectSeq += 1;
+    containerSeq += 1;
+    processDetails.value = null;
+    processDetailsLoading.value = false;
+    processDetailsError.value = null;
+    processDetailsPid.value = null;
+    processDetailsLabel.value = null;
+    processDetailsName.value = null;
+    processDetailsProgram.value = null;
+    processDetailsImage.value = null;
+    clearLog();
+    containerDetails.value = null;
+    containerDetailsLoading.value = false;
+    containerDetailsError.value = null;
+    detailPane.value = null;
+  }
+
+  function showProcessPane(): void {
+    clearLog();
+    if (processDetails.value !== null || processDetailsLoading.value || processDetailsError.value) {
+      detailPane.value = "process";
+    } else {
+      clearProcessDetails();
+    }
+  }
+
+  async function inspectContainer(sessionId: SshSessionId, containerId: string): Promise<boolean> {
+    const seq = ++containerSeq;
+    clearLog();
+    containerDetailsLoading.value = true;
+    containerDetailsError.value = null;
+    detailPane.value = "container";
+    try {
+      const result = await api.inspectHostContainer({ sessionId, containerId });
+      if (seq !== containerSeq) {
+        return false;
+      }
+      containerDetails.value = result.details;
+      containerDetailsError.value = null;
+      return true;
+    } catch (caught) {
+      if (seq !== containerSeq) {
+        return false;
+      }
+      containerDetailsError.value = toDaemonError(caught);
+      containerDetails.value = null;
+      return false;
+    } finally {
+      if (seq === containerSeq) {
+        containerDetailsLoading.value = false;
+      }
+    }
+  }
+
+  async function restartContainer(sessionId: SshSessionId, containerId: string): Promise<boolean> {
+    try {
+      await api.restartHostContainer({ sessionId, containerId });
+      await loadProcesses(sessionId);
+      if (detailPane.value === "container") {
+        await inspectContainer(sessionId, containerId);
+      }
+      return true;
+    } catch (caught) {
+      containerDetailsError.value = toDaemonError(caught);
+      return false;
+    }
+  }
+
+  /** Re-reads the open pane after an action, keeping its headline meanwhile. */
+  async function reinspectIfOpen(sessionId: SshSessionId, pid: number): Promise<void> {
+    if (processDetailsPid.value === pid) {
+      await inspectProcess(
+        sessionId,
+        pid,
+        processDetailsLabel.value ?? undefined,
+        processDetails.value?.process.name ?? processDetailsName.value,
+        processDetails.value?.process.program ?? processDetailsProgram.value,
+        processDetails.value?.process.image ?? processDetailsImage.value,
+      );
+    }
+  }
+
+  async function stopProcess(sessionId: SshSessionId, pid: number): Promise<boolean> {
+    try {
+      await api.stopHostProcess({ sessionId, pid });
+      await loadProcesses(sessionId);
+      await reinspectIfOpen(sessionId, pid);
+      return true;
+    } catch (caught) {
+      processDetailsError.value = toDaemonError(caught);
+      return false;
+    }
+  }
+
+  async function reloadProcess(sessionId: SshSessionId, pid: number): Promise<boolean> {
+    try {
+      await api.reloadHostProcess({ sessionId, pid });
+      await reinspectIfOpen(sessionId, pid);
+      return true;
+    } catch (caught) {
+      processDetailsError.value = toDaemonError(caught);
+      return false;
+    }
+  }
+
+  async function stopContainer(sessionId: SshSessionId, containerId: string): Promise<boolean> {
+    try {
+      await api.stopHostContainer({ sessionId, containerId });
+      await loadProcesses(sessionId);
+      if (detailPane.value === "container") {
+        await inspectContainer(sessionId, containerId);
+      }
+      return true;
+    } catch (caught) {
+      containerDetailsError.value = toDaemonError(caught);
+      return false;
+    }
+  }
+
+  async function openLog(
+    sessionId: SshSessionId,
+    source: HostLogSource,
+    target: string,
+    title: string,
+  ): Promise<boolean> {
+    const seq = ++logSeq;
+    const same =
+      logView.value?.source === source && logView.value?.target === target;
+    logView.value = { source, target, title, text: same ? logView.value?.text ?? "" : "" };
+    if (!same) {
+      logFollow.value = true;
+    }
+    logLoading.value = true;
+    logError.value = null;
+    try {
+      const result = await api.tailHostLog({ sessionId, source, target, lines: 200 });
+      if (seq !== logSeq) {
+        return false;
+      }
+      logView.value = { source, target, title, text: result.text };
+      return true;
+    } catch (caught) {
+      if (seq !== logSeq) {
+        return false;
+      }
+      logError.value = daemonErrorMessage(toDaemonError(caught));
+      return false;
+    } finally {
+      if (seq === logSeq) {
+        logLoading.value = false;
+      }
+    }
+  }
+
+  async function refreshLog(sessionId: SshSessionId): Promise<void> {
+    const current = logView.value;
+    if (current === null) {
+      return;
+    }
+    await openLog(sessionId, current.source, current.target, current.title);
+  }
+
+  function clearLog(): void {
+    logSeq += 1;
+    logView.value = null;
+    logLoading.value = false;
+    logError.value = null;
+    logFollow.value = true;
+  }
+
+  function setLogFollow(value: boolean): void {
+    logFollow.value = value;
+  }
+
+  async function restartProcess(sessionId: SshSessionId, pid: number): Promise<boolean> {
+    try {
+      await api.restartHostProcess({ sessionId, pid });
+      await loadProcesses(sessionId);
+      await reinspectIfOpen(sessionId, pid);
+      return true;
+    } catch (caught) {
+      processDetailsError.value = toDaemonError(caught);
+      return false;
     }
   }
 
@@ -151,6 +474,11 @@ export const useHostMonitorStore = defineStore("hostMonitor", () => {
   function forget(sessionId: SshSessionId): void {
     snapshots.delete(sessionId);
     series.delete(sessionId);
+    if (watchesSessionId === sessionId) {
+      watches.value = [];
+      watchError.value = null;
+      watchesSessionId = null;
+    }
   }
 
   connection.addEventListener((notification) => {
@@ -174,12 +502,49 @@ export const useHostMonitorStore = defineStore("hostMonitor", () => {
     setNics,
     refresh,
     processes,
+    runtimeNotice,
     connections,
     inspectError,
     inspectLoading,
     inspectAsOf,
+    processDetails,
+    processDetailsLoading,
+    processDetailsError,
+    processDetailsPid,
+    processDetailsLabel,
+    processDetailsName,
+    processDetailsProgram,
+    processDetailsImage,
+    inspectProcess,
+    restartProcess,
+    stopProcess,
+    reloadProcess,
+    stopContainer,
+    logView,
+    logLoading,
+    logError,
+    logFollow,
+    openLog,
+    refreshLog,
+    clearLog,
+    setLogFollow,
+    clearProcessDetails,
+    showProcessPane,
+    inspectContainer,
+    restartContainer,
+    containerDetails,
+    containerDetailsLoading,
+    containerDetailsError,
+    detailPane,
     loadProcesses,
     loadConnections,
+    loadWatches,
+    watches,
+    watchBusy,
+    watchError,
+    watchForDetails,
+    enableWatch,
+    disableWatch,
     killProcess,
     forget,
   };

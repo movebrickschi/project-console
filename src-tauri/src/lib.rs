@@ -40,23 +40,32 @@ fn launch_at_login_enabled() -> Result<bool, autostart::AutostartError> {
 
 const TERMINAL_BACKGROUND_LIMIT_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The MIME type `bytes` actually are, or `None` when they are not an image.
+///
+/// The extension only says what the file is called. Trusting it would put an
+/// arbitrary file's contents into a data URL under an image MIME type, so the
+/// header has to agree before anything is handed to the WebView.
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12] == *b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
 /// Reads a local image as a data URL so the terminal can use it as a backdrop
 /// without granting the WebView filesystem access.
 #[tauri::command]
 fn read_local_image(path: String) -> Result<String, String> {
     let path = Path::new(&path);
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let mime = match extension.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        _ => return Err("只支持 png、jpeg、webp、gif 图片".to_owned()),
-    };
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
     if !metadata.is_file() {
         return Err("所选路径不是文件".to_owned());
@@ -65,6 +74,7 @@ fn read_local_image(path: String) -> Result<String, String> {
         return Err("图片超过 8 MiB".to_owned());
     }
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let mime = sniff_image_mime(&bytes).ok_or("只支持 png、jpeg、webp、gif 图片")?;
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
@@ -74,8 +84,18 @@ pub fn run() {
     initialize_tracing();
 
     tauri::Builder::default()
+        // A second launch must not bring up a second daemon client and a second
+        // tray icon; it hands the window back instead. Registered first so it
+        // runs before anything else touches the daemon.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::reveal(app);
+        }))
         // Only the directory picker is exposed; no filesystem read/write plugin.
         .plugin(tauri_plugin_dialog::init())
+        // Terminal paste. WebView2 never grants the WebView's own
+        // `navigator.clipboard.readText`, so the read happens here instead.
+        // Only reading is granted; copying still goes through the WebView.
+        .plugin(tauri_plugin_clipboard_manager::init())
         // Hands a managed service's own address to the system browser. The
         // capability restricts it to http/https so no local path can be opened.
         .plugin(tauri_plugin_opener::init())
@@ -96,8 +116,18 @@ pub fn run() {
                 // The window still opens so the GUI can show the failure.
                 error!(%error, "failed to initialize the daemon client");
             }
-            if let Err(error) = tray::initialize(app.handle()) {
-                warn!(%error, "the tray icon is unavailable; closing the window will exit");
+            let tray = match tray::initialize(app.handle()) {
+                Ok(()) => true,
+                Err(error) => {
+                    warn!(%error, "the tray icon is unavailable; closing the window will exit");
+                    false
+                }
+            };
+            // The window is configured invisible so a login start never flashes
+            // one up. Without a tray there would be no way to summon it back,
+            // so in that case it opens regardless of how the app was started.
+            if !autostart::started_hidden() || !tray {
+                tray::reveal(app.handle());
             }
             Ok(())
         })
@@ -129,15 +159,36 @@ fn initialize_tracing() {
     // Mirror tracing into the data directory so a stuck handshake is diagnosable.
     if let Ok(paths) = AppPaths::discover() {
         let _ = fs::create_dir_all(paths.log_directory());
-        if let Ok(file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(paths.log_directory().join("gui.log"))
-        {
+        let log = paths.log_directory().join("gui.log");
+        rotate_if_oversized(&log);
+        if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log) {
             let _ = subscriber.with_writer(Mutex::new(file)).try_init();
             return;
         }
     }
 
     let _ = subscriber.try_init();
+}
+
+/// Bytes of GUI log kept before the file is rolled over to `gui.log.1`.
+const GUI_LOG_LIMIT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Rolls the log over at startup when it has grown past the limit.
+///
+/// The file is only ever appended to, so across months of daily launches it
+/// would otherwise grow without bound. One previous generation is kept, which
+/// is enough to cover the run before the one being diagnosed.
+fn rotate_if_oversized(log: &Path) {
+    let Ok(metadata) = fs::metadata(log) else {
+        return;
+    };
+    if metadata.len() <= GUI_LOG_LIMIT_BYTES {
+        return;
+    }
+    let previous = log.with_extension("log.1");
+    if let Err(error) = fs::rename(log, &previous) {
+        // A rename can lose to another instance starting at the same moment;
+        // the log is a diagnostic aid, so carry on appending either way.
+        warn!(%error, "failed to rotate the GUI log");
+    }
 }

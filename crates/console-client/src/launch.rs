@@ -85,5 +85,16 @@ fn spawn_detached(program: &Path, data_directory: &Path) -> io::Result<u32> {
         command.process_group(0);
     }
 
-    Ok(command.spawn()?.id())
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    // The daemon stays a child of this process, and a child that is never
+    // waited on becomes a zombie the moment it exits. Dropping the handle does
+    // not reap it, so a thread sits on the wait; it costs nothing until the
+    // daemon stops, and there is at most one of these per launch attempt.
+    std::thread::Builder::new()
+        .name("daemon-reaper".to_owned())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    Ok(pid)
 }

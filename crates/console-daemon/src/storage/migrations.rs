@@ -6,7 +6,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::{StorageError, StorageResult};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 6;
+pub const LATEST_SCHEMA_VERSION: i64 = 9;
 
 struct Migration {
     version: i64,
@@ -166,6 +166,105 @@ const MIGRATIONS: &[Migration] = &[
 
         CREATE INDEX idx_terminal_history_host_used
             ON terminal_history(host_id, kind, used_at DESC, id);
+    "#,
+    },
+    Migration {
+        version: 7,
+        sql: r#"
+        CREATE TABLE process_watches (
+            id TEXT PRIMARY KEY NOT NULL,
+            host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+            target_kind TEXT NOT NULL CHECK (target_kind IN ('systemd', 'container', 'exe')),
+            target TEXT NOT NULL,
+            label TEXT NOT NULL,
+            scope TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_error TEXT,
+            UNIQUE(host_id, target_kind, target)
+        );
+
+        CREATE INDEX idx_process_watches_host
+            ON process_watches(host_id, target_kind, target);
+    "#,
+    },
+    Migration {
+        version: 8,
+        sql: r#"
+        -- Alert delivery moved from one global DingTalk robot to named channels,
+        -- so different processes can notify different groups.
+        CREATE TABLE notify_channels (
+            id TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL UNIQUE,
+            webhook_url TEXT NOT NULL,
+            secret TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        -- Carry the previous global webhook over as the first channel.
+        INSERT INTO notify_channels(id, name, webhook_url, secret, created_at, updated_at)
+        SELECT
+            'channel-migrated-default',
+            '默认',
+            json_extract(value_json, '$.dingtalkWebhookUrl'),
+            json_extract(value_json, '$.dingtalkSecret'),
+            strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+            strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+        FROM settings
+        WHERE key = 'application'
+          AND json_extract(value_json, '$.dingtalkWebhookUrl') IS NOT NULL
+          AND json_extract(value_json, '$.dingtalkWebhookUrl') <> '';
+
+        UPDATE settings
+        SET value_json = json_remove(value_json, '$.dingtalkWebhookUrl', '$.dingtalkSecret')
+        WHERE key = 'application';
+
+        -- Rebuild so channel_id can be NOT NULL; watches predate the column.
+        CREATE TABLE process_watches_v8 (
+            id TEXT PRIMARY KEY NOT NULL,
+            host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+            channel_id TEXT NOT NULL REFERENCES notify_channels(id),
+            target_kind TEXT NOT NULL CHECK (target_kind IN ('systemd', 'container', 'exe')),
+            target TEXT NOT NULL,
+            label TEXT NOT NULL,
+            scope TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_error TEXT,
+            UNIQUE(host_id, target_kind, target)
+        );
+
+        -- A watch with no channel to inherit had no webhook to fire through,
+        -- so it could never have alerted; it is dropped rather than kept broken.
+        INSERT INTO process_watches_v8(
+            id, host_id, channel_id, target_kind, target, label, scope,
+            created_at, updated_at, last_error
+        )
+        SELECT
+            watch.id, watch.host_id, channel.id, watch.target_kind, watch.target,
+            watch.label, watch.scope, watch.created_at, watch.updated_at, watch.last_error
+        FROM process_watches AS watch
+        JOIN notify_channels AS channel ON channel.id = 'channel-migrated-default';
+
+        DROP TABLE process_watches;
+        ALTER TABLE process_watches_v8 RENAME TO process_watches;
+
+        CREATE INDEX idx_process_watches_host
+            ON process_watches(host_id, target_kind, target);
+        CREATE INDEX idx_process_watches_channel
+            ON process_watches(channel_id);
+    "#,
+    },
+    Migration {
+        version: 9,
+        sql: r#"
+        -- An optional sudo password per host, for daemon-run scripts that need
+        -- more than the login user has. Like the login secret it lives in the
+        -- OS credential store; the row only records that one exists.
+        ALTER TABLE hosts
+            ADD COLUMN has_sudo_secret INTEGER NOT NULL DEFAULT 0
+                CHECK (has_sudo_secret IN (0, 1));
     "#,
     },
 ];

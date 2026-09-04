@@ -112,6 +112,19 @@ fn newest_modification(directory: &Path) -> Option<SystemTime> {
     newest
 }
 
+/// An endpoint of the right shape for the platform that nothing is bound to.
+fn dead_endpoint() -> String {
+    let unique = Uuid::new_v4();
+    if cfg!(windows) {
+        format!(r"\\.\pipe\project-console-nonexistent-{unique}")
+    } else {
+        std::env::temp_dir()
+            .join(format!("project-console-nonexistent-{unique}.sock"))
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
 async fn wait_for_status(
     client: &DaemonClient,
     label: &str,
@@ -424,11 +437,17 @@ async fn a_daemon_killed_outright_is_reported_on_the_next_start() {
         .expect("the daemon binary should start");
     let doomed_pid = doomed.id();
 
+    // The marker is claimed just after the runtime record is published, so
+    // waiting only for the latter would aim the kill at the gap between them
+    // and leave nothing behind for the next start to find.
+    let marker = paths
+        .runtime_directory()
+        .join(console_daemon::SESSION_RECORD_FILE);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !paths.runtime_file().is_file() {
+    while !paths.runtime_file().is_file() || !marker.is_file() {
         assert!(
             Instant::now() < deadline,
-            "the daemon never published its runtime record"
+            "the daemon never finished announcing itself"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -474,22 +493,17 @@ async fn a_daemon_killed_outright_is_reported_on_the_next_start() {
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let marker = fs::read_to_string(
-            paths
-                .runtime_directory()
-                .join(console_daemon::SESSION_RECORD_FILE),
-        )
-        .unwrap_or_default();
-        if marker.contains("\"endedAt\"") {
+        let closed = fs::read_to_string(&marker).unwrap_or_default();
+        if closed.contains("\"endedAt\"") {
             assert!(
-                marker.contains("orderly shutdown"),
-                "a clean stop must record why: {marker}"
+                closed.contains("orderly shutdown"),
+                "a clean stop must record why: {closed}"
             );
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the orderly shutdown never closed the session marker: {marker}"
+            "the orderly shutdown never closed the session marker: {closed}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -516,17 +530,43 @@ async fn reports_incompatible_protocol_and_missing_daemons() {
     );
     unavailable.stop();
 
+    // A record left behind by a daemon that is gone names an endpoint nobody
+    // answers, so the protocol version it claims means nothing. Reporting it as
+    // an incompatibility would wedge the GUI until someone deleted the file by
+    // hand; the client has to look straight past it instead.
     fs::write(
         paths.runtime_file(),
         serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "protocolVersion": PROTOCOL_VERSION + 7,
             "pid": std::process::id(),
-            "endpoint": "\\\\.\\pipe\\project-console-nonexistent",
+            "endpoint": dead_endpoint(),
             "token": "unused",
             "startedAt": "2026-07-30T00:00:00Z",
         }))
         .expect("runtime record should serialize"),
+    )
+    .expect("runtime record should be written");
+
+    let stale = DaemonClient::spawn(ClientConfig::new(paths.clone(), "stale-record-test"));
+    let status = wait_for_status(&stale, "past the stale record", |status| {
+        status.attempt > 0 && status.message.is_some()
+    })
+    .await;
+    assert!(!status.incompatible, "{status:?}");
+    stale.stop();
+
+    // A daemon that answers is authoritative, and a version it cannot share is
+    // a real incompatibility.
+    let daemon = RunningDaemon::start(paths.clone())
+        .await
+        .expect("daemon should start");
+    let mut published: serde_json::Value =
+        serde_json::to_value(daemon.runtime_info()).expect("the published record should serialize");
+    published["protocolVersion"] = json!(PROTOCOL_VERSION + 7);
+    fs::write(
+        paths.runtime_file(),
+        serde_json::to_vec(&published).expect("runtime record should serialize"),
     )
     .expect("runtime record should be written");
 
@@ -542,6 +582,7 @@ async fn reports_incompatible_protocol_and_missing_daemons() {
         "{status:?}"
     );
     incompatible.stop();
+    daemon.shutdown().await.expect("daemon should stop cleanly");
 
     // The typed handshake parameters stay part of the contract used above.
     let _ = HelloParams {

@@ -20,9 +20,10 @@ import NginxVisualEditor from "./NginxVisualEditor.vue";
  * 任意文本都能打开、编辑、保存。源码模式是带语法高亮的 CodeMirror；
  * Nginx / JSON / YAML / INI·环境变量额外提供可视化表单。
  * 识别到的 JSON / YAML / Nginx / INI / XML / HTML / CSS / SQL 可一键格式化。
- * 保存模型：停止输入约 1 秒后防抖自动写回远端（store 负责），Ctrl+S 立即
- * 保存，关闭时若有未保存修改先保存再关。写回为 last-write-wins：打开时
- * 记下的 mtime 只用于展示，保存前不做冲突检测（见 store 注释）。
+ * 保存模型：停止输入约 2.5 秒后防抖自动写回远端（store 负责），Ctrl+S 立即
+ * 保存，关闭时若有未保存修改先保存再关。写回带上打开/上次保存时的 mtime，
+ * 远端在此期间被别人改过会被守护进程拒绝并进入「保存失败」态，由用户选择
+ * 「重试保存」覆盖或「放弃修改」。
  */
 const sftp = useSftpStore();
 const ui = useUiStore();
@@ -188,7 +189,7 @@ onBeforeUnmount(() => {
           v-if="state.status === 'failed'"
           type="button"
           class="button"
-          @click="sftp.saveEditor()"
+          @click="sftp.saveEditor({ force: true })"
         >
           重试保存
         </button>

@@ -30,6 +30,9 @@ use crate::shell::scrollback::ScrollbackBuffer;
 use crate::shell::{ShellError, ShellResult};
 
 const SCROLLBACK_LIMIT_BYTES: usize = 2 * 1024 * 1024;
+/// What an ended console keeps: enough for the last screens and the error that
+/// ended it, without holding the full buffer until the tab is dismissed.
+const ENDED_SCROLLBACK_LIMIT_BYTES: usize = 128 * 1024;
 const OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(8);
 const OUTPUT_FLUSH_BYTES: usize = 32 * 1024;
 const ATTACH_REPLY_BASE64_LIMIT: usize = 512 * 1024;
@@ -311,6 +314,7 @@ async fn run_session(
     });
 
     let end = pump(&inner, &shared, &session_id, pty, input_rx).await;
+    lock(&shared.scrollback).shrink_to(ENDED_SCROLLBACK_LIMIT_BYTES);
     match end {
         PumpEnd::Closed => update_session(&inner, &shared, |info| {
             info.state = SshSessionState::Closed;
@@ -325,11 +329,36 @@ async fn run_session(
     debug!(session = %session_id, "local shell session ended");
 }
 
+type SharedChild = Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>;
+
 struct LivePty {
     master: Box<dyn MasterPty + Send>,
     writer: Mutex<Box<dyn Write + Send>>,
     output: mpsc::Receiver<Vec<u8>>,
-    child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
+    child: SharedChild,
+}
+
+impl Drop for LivePty {
+    /// Kills the shell and collects its exit status.
+    ///
+    /// On Unix a child that is killed but never waited on stays in the process
+    /// table as a zombie for as long as its parent lives, and the daemon lives
+    /// for weeks. Doing it here rather than at the end of `pump` also covers
+    /// the session being aborted for overrunning the close timeout. The wait
+    /// blocks, so it is handed to a blocking thread.
+    fn drop(&mut self) {
+        let child = Arc::clone(&self.child);
+        let reap = move || {
+            let mut child = lock(&child);
+            let _ = child.kill();
+            let _ = child.wait();
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => drop(handle.spawn_blocking(reap)),
+            // No runtime during teardown; a short blocking wait is acceptable.
+            Err(_) => reap(),
+        }
+    }
 }
 
 fn spawn_pty(
@@ -395,7 +424,7 @@ fn spawn_pty(
         master: pair.master,
         writer: Mutex::new(writer),
         output: output_rx,
-        child: Mutex::new(child),
+        child: Arc::new(Mutex::new(child)),
     })
 }
 
@@ -461,7 +490,8 @@ async fn pump(
     };
 
     emit_chunk(inner, shared, session_id, &mut pending);
-    let _ = lock(&pty.child).kill();
+    // Dropping the PTY kills the shell and reaps it; see `LivePty::drop`.
+    drop(pty);
     end
 }
 
@@ -512,6 +542,7 @@ fn update_session(
 
 fn fail_session(inner: &ManagerInner, shared: &SessionShared, reason: String) {
     warn!(reason = %reason, "local shell session failed");
+    lock(&shared.scrollback).shrink_to(ENDED_SCROLLBACK_LIMIT_BYTES);
     update_session(inner, shared, |info| {
         info.state = SshSessionState::Failed;
         info.error = Some(reason);

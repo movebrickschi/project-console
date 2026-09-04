@@ -163,6 +163,7 @@ export interface TerminalShortcutBindings {
   settings: () => TerminalShortcutSettings;
   writeClipboard: (text: string) => Promise<boolean>;
   readClipboard: () => Promise<string | null>;
+  /** The clipboard yielded no text, so nothing was pasted. */
   onPasteFailed?: () => void;
 }
 

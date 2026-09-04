@@ -1,8 +1,8 @@
 //! SSH host validation, persistence orchestration and secret handling.
 
 use console_proto::{
-    CreateHostParams, DeleteHostParams, DeleteResult, Host, HostId, ListHostsParams,
-    ListHostsResult, SshAuthMethod, UpdateHostParams,
+    CreateHostParams, DeleteHostParams, DeleteResult, ForgetHostKeyParams, ForgetHostKeyResult,
+    Host, HostId, ListHostsParams, ListHostsResult, SshAuthMethod, UpdateHostParams,
 };
 use thiserror::Error;
 use tracing::warn;
@@ -12,7 +12,8 @@ use super::MutationLock;
 use crate::{
     HostRepository, StorageError,
     clock::utc_now,
-    ssh::{HostSecretStore, SecretError},
+    ssh::{HostSecretStore, SecretError, SecretKind},
+    storage::SshKnownHostRepository,
 };
 
 const MAX_NAME_CHARS: usize = 100;
@@ -22,6 +23,9 @@ const MAX_GROUP_CHARS: usize = 50;
 const MAX_TAGS: usize = 20;
 const MAX_TAG_CHARS: usize = 50;
 const MAX_QUERY_CHARS: usize = 200;
+/// Generous for a password, small enough that the shell script carrying it
+/// to `sudo -S` stays a script.
+const MAX_SUDO_SECRET_CHARS: usize = 256;
 
 pub(crate) type HostServiceResult<T> = Result<T, HostServiceError>;
 
@@ -48,6 +52,7 @@ pub(crate) enum HostServiceError {
 #[derive(Clone)]
 pub(crate) struct HostService {
     repository: HostRepository,
+    known_hosts: SshKnownHostRepository,
     secrets: HostSecretStore,
     mutations: MutationLock,
 }
@@ -55,11 +60,13 @@ pub(crate) struct HostService {
 impl HostService {
     pub(crate) fn new(
         repository: HostRepository,
+        known_hosts: SshKnownHostRepository,
         secrets: HostSecretStore,
         mutations: MutationLock,
     ) -> Self {
         Self {
             repository,
+            known_hosts,
             secrets,
             mutations,
         }
@@ -101,6 +108,7 @@ impl HostService {
             &params.tags,
         )?;
         let secret = normalize_secret(params.secret);
+        let sudo_secret = validate_sudo_secret(params.sudo_secret)?;
 
         let _guard = self.mutations.lock().await;
         self.ensure_unique_name(&fields.name, None).await?;
@@ -117,15 +125,39 @@ impl HostService {
             group: fields.group,
             tags: fields.tags,
             has_secret: secret.is_some(),
+            has_sudo_secret: sudo_secret.is_some(),
             created_at: now.clone(),
             updated_at: now,
             last_connected_at: None,
         };
 
-        if let Some(secret) = secret {
-            self.secrets.set(&host.id, secret).await?;
-        }
+        // The row goes in first. Storing the secret against an id that never
+        // made it into the database would leave an entry in the OS credential
+        // store that nothing can ever name again, let alone clean up.
         let host = self.repository.insert(host).await?;
+        let stored = async {
+            if let Some(secret) = secret {
+                self.secrets.set(&host.id, SecretKind::Login, secret).await?;
+            }
+            if let Some(secret) = sudo_secret {
+                self.secrets.set(&host.id, SecretKind::Sudo, secret).await?;
+            }
+            Ok::<(), SecretError>(())
+        }
+        .await;
+        if let Err(error) = stored {
+            // Rolling everything back keeps "has a secret" honest; leaving the
+            // row would offer an authentication method with nothing behind it.
+            for kind in [SecretKind::Login, SecretKind::Sudo] {
+                if let Err(error) = self.secrets.delete(&host.id, kind).await {
+                    warn!(%error, ?kind, "failed to roll back a secret of a host that could not be created");
+                }
+            }
+            if let Err(error) = self.repository.delete(&host.id).await {
+                warn!(%error, "failed to roll back a host whose secret could not be stored");
+            }
+            return Err(error.into());
+        }
         Ok(host)
     }
 
@@ -141,6 +173,7 @@ impl HostService {
             &params.tags,
         )?;
         let secret = normalize_secret(params.secret);
+        let sudo_secret = validate_sudo_secret(params.sudo_secret)?;
 
         let _guard = self.mutations.lock().await;
         let mut host = self
@@ -152,11 +185,22 @@ impl HostService {
             .await?;
 
         if params.clear_secret {
-            self.secrets.delete(&host.id).await?;
+            self.secrets.delete(&host.id, SecretKind::Login).await?;
             host.has_secret = false;
         } else if let Some(secret) = secret {
-            self.secrets.set(&host.id, secret).await?;
+            self.secrets
+                .set(&host.id, SecretKind::Login, secret)
+                .await?;
             host.has_secret = true;
+        }
+        if params.clear_sudo_secret {
+            self.secrets.delete(&host.id, SecretKind::Sudo).await?;
+            host.has_sudo_secret = false;
+        } else if let Some(secret) = sudo_secret {
+            self.secrets
+                .set(&host.id, SecretKind::Sudo, secret)
+                .await?;
+            host.has_sudo_secret = true;
         }
 
         host.name = fields.name;
@@ -177,16 +221,32 @@ impl HostService {
 
     pub(crate) async fn delete(&self, params: DeleteHostParams) -> HostServiceResult<DeleteResult> {
         let _guard = self.mutations.lock().await;
-        // The stored secret goes first: a row without a secret is safe, a
+        // The stored secrets go first: a row without a secret is safe, a
         // secret without a row would leak.
-        if let Err(error) = self.secrets.delete(&params.host_id).await {
-            warn!(%error, "failed to remove the host secret from the credential store");
+        for kind in [SecretKind::Login, SecretKind::Sudo] {
+            if let Err(error) = self.secrets.delete(&params.host_id, kind).await {
+                warn!(%error, ?kind, "failed to remove a host secret from the credential store");
+            }
         }
         let deleted = self.repository.delete(&params.host_id).await?;
         if !deleted {
             return Err(HostServiceError::NotFound(params.host_id));
         }
         Ok(DeleteResult { deleted })
+    }
+
+    /// Retires the trust-on-first-use key recorded for a host's endpoint.
+    pub(crate) async fn forget_key(
+        &self,
+        params: ForgetHostKeyParams,
+    ) -> HostServiceResult<ForgetHostKeyResult> {
+        let host = self
+            .repository
+            .get(&params.host_id)
+            .await?
+            .ok_or_else(|| HostServiceError::NotFound(params.host_id.clone()))?;
+        let forgotten = self.known_hosts.forget(&host.address, host.port).await?;
+        Ok(ForgetHostKeyResult { forgotten })
     }
 
     async fn ensure_unique_name(
@@ -325,6 +385,28 @@ fn normalize_secret(secret: Option<String>) -> Option<String> {
     secret.filter(|secret| !secret.is_empty())
 }
 
+/// A sudo password travels to the host inside a shell script and is handed
+/// to `sudo -S` as one line, so line breaks and other control characters
+/// could never authenticate — better refused now than failing on every use.
+fn validate_sudo_secret(secret: Option<String>) -> HostServiceResult<Option<String>> {
+    let Some(secret) = normalize_secret(secret) else {
+        return Ok(None);
+    };
+    if secret.chars().count() > MAX_SUDO_SECRET_CHARS {
+        return Err(validation(
+            "sudoSecret",
+            format!("must contain at most {MAX_SUDO_SECRET_CHARS} characters"),
+        ));
+    }
+    if secret.chars().any(char::is_control) {
+        return Err(validation(
+            "sudoSecret",
+            "must not contain line breaks or control characters".to_owned(),
+        ));
+    }
+    Ok(Some(secret))
+}
+
 fn host_matches(host: &Host, query: &str) -> bool {
     host.name.to_lowercase().contains(query)
         || host.address.to_lowercase().contains(query)
@@ -350,7 +432,8 @@ mod tests {
     fn service() -> HostService {
         let storage = Storage::open_in_memory().expect("in-memory storage should open");
         HostService::new(
-            HostRepository::new(storage),
+            HostRepository::new(storage.clone()),
+            SshKnownHostRepository::new(storage),
             HostSecretStore::new(),
             mutation_lock(),
         )
@@ -369,6 +452,7 @@ mod tests {
             group: String::new(),
             tags: Vec::new(),
             secret: None,
+            sudo_secret: None,
         }
     }
 
@@ -388,6 +472,7 @@ mod tests {
         assert_eq!(host.group, "生产");
         assert_eq!(host.tags, vec!["centos".to_owned()]);
         assert!(!host.has_secret);
+        assert!(!host.has_sudo_secret);
 
         let listed = service
             .list(ListHostsParams {
@@ -446,6 +531,41 @@ mod tests {
                 ..
             })
         ));
+
+        // A sudo password is fed to `sudo -S` as a single line; one with a
+        // line break in it could never work, so it is refused up front.
+        let broken_sudo = service
+            .create(CreateHostParams {
+                sudo_secret: Some("first\nsecond".to_owned()),
+                ..create_params("sudo 换行")
+            })
+            .await;
+        assert!(matches!(
+            broken_sudo,
+            Err(HostServiceError::Validation {
+                field: "sudoSecret",
+                ..
+            })
+        ));
+        let long_sudo = service
+            .create(CreateHostParams {
+                sudo_secret: Some("x".repeat(MAX_SUDO_SECRET_CHARS + 1)),
+                ..create_params("sudo 太长")
+            })
+            .await;
+        assert!(matches!(
+            long_sudo,
+            Err(HostServiceError::Validation {
+                field: "sudoSecret",
+                ..
+            })
+        ));
+        // Blank means "none", the same as for the login secret.
+        assert_eq!(validate_sudo_secret(Some(String::new())).unwrap(), None);
+        assert_eq!(
+            validate_sudo_secret(Some("p@ss word".to_owned())).unwrap(),
+            Some("p@ss word".to_owned())
+        );
     }
 
     #[tokio::test]
@@ -483,6 +603,8 @@ mod tests {
                 tags: vec!["debian".to_owned()],
                 secret: None,
                 clear_secret: false,
+                sudo_secret: None,
+                clear_sudo_secret: false,
             })
             .await
             .expect("update should succeed");
@@ -518,6 +640,8 @@ mod tests {
                 tags: Vec::new(),
                 secret: None,
                 clear_secret: false,
+                sudo_secret: None,
+                clear_sudo_secret: false,
             })
             .await;
         assert!(matches!(unknown, Err(HostServiceError::NotFound(_))));

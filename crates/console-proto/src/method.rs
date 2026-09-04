@@ -6,12 +6,14 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    Command, CommandId, DaemonInfo, EventTopic, ExecutionMode, Host, HostConnection, HostId,
-    HostMonitorSnapshot, HostProcess, LogEntry, LogGap, Project, ProjectArchiveFilter, ProjectId,
-    ProjectSort, RemotePathEntry, RestartPolicy, Run, RunId, SessionId, Settings, SftpEntry,
-    SftpSessionId, SftpSessionInfo, SftpTransfer, ShellDataChunk, ShellSessionId, ShellSessionInfo,
-    SshAuthMethod, SshDataChunk, SshSessionId, SshSessionInfo, SubscriptionId,
-    TerminalHistoryEntry, TerminalHistoryKind, UtcTimestamp,
+    Command, CommandId, DaemonInfo, EventTopic, ExecutionMode, Host, HostConnection,
+    HostContainerDetails, HostId, HostLogSource, HostMonitorSnapshot, HostProcess,
+    HostProcessDetails, LogEntry, LogGap, NotifyChannel, NotifyChannelId, ProcessWatch,
+    ProcessWatchId, Project, ProjectArchiveFilter, ProjectId, ProjectSort, RemotePathEntry,
+    RestartPolicy, Run, RunId, SessionId, Settings, SftpEntry, SftpSessionId, SftpSessionInfo,
+    SftpTransfer, ShellDataChunk, ShellSessionId, ShellSessionInfo, SshAuthMethod, SshDataChunk,
+    SshSessionId, SshSessionInfo, SubscriptionId, TerminalHistoryEntry, TerminalHistoryKind,
+    UtcTimestamp,
 };
 
 /// Every RPC method supported by protocol version 1.
@@ -75,6 +77,8 @@ pub enum RpcMethod {
     HostsUpdate,
     #[serde(rename = "hosts.delete")]
     HostsDelete,
+    #[serde(rename = "hosts.forgetKey")]
+    HostsForgetKey,
     #[serde(rename = "ssh.open")]
     SshOpen,
     #[serde(rename = "ssh.write")]
@@ -95,6 +99,22 @@ pub enum RpcMethod {
     SshConnections,
     #[serde(rename = "ssh.killProcess")]
     SshKillProcess,
+    #[serde(rename = "ssh.processInspect")]
+    SshProcessInspect,
+    #[serde(rename = "ssh.processRestart")]
+    SshProcessRestart,
+    #[serde(rename = "ssh.containerInspect")]
+    SshContainerInspect,
+    #[serde(rename = "ssh.containerRestart")]
+    SshContainerRestart,
+    #[serde(rename = "ssh.processStop")]
+    SshProcessStop,
+    #[serde(rename = "ssh.processReload")]
+    SshProcessReload,
+    #[serde(rename = "ssh.containerStop")]
+    SshContainerStop,
+    #[serde(rename = "ssh.tailLog")]
+    SshTailLog,
     #[serde(rename = "ssh.listPaths")]
     SshListPaths,
     #[serde(rename = "ssh.historyList")]
@@ -103,6 +123,20 @@ pub enum RpcMethod {
     SshHistoryRecord,
     #[serde(rename = "ssh.historyClear")]
     SshHistoryClear,
+    #[serde(rename = "ssh.watchProcess")]
+    SshWatchProcess,
+    #[serde(rename = "ssh.unwatchProcess")]
+    SshUnwatchProcess,
+    #[serde(rename = "ssh.listProcessWatches")]
+    SshListProcessWatches,
+    #[serde(rename = "notify.listChannels")]
+    NotifyListChannels,
+    #[serde(rename = "notify.createChannel")]
+    NotifyCreateChannel,
+    #[serde(rename = "notify.updateChannel")]
+    NotifyUpdateChannel,
+    #[serde(rename = "notify.deleteChannel")]
+    NotifyDeleteChannel,
     #[serde(rename = "shell.open")]
     ShellOpen,
     #[serde(rename = "shell.write")]
@@ -152,7 +186,7 @@ pub enum RpcMethod {
 }
 
 impl RpcMethod {
-    pub const ALL: [Self; 66] = [
+    pub const ALL: [Self; 82] = [
         Self::SystemHello,
         Self::SystemPing,
         Self::SystemInfo,
@@ -182,6 +216,7 @@ impl RpcMethod {
         Self::HostsCreate,
         Self::HostsUpdate,
         Self::HostsDelete,
+        Self::HostsForgetKey,
         Self::SshOpen,
         Self::SshWrite,
         Self::SshResize,
@@ -192,10 +227,25 @@ impl RpcMethod {
         Self::SshProcesses,
         Self::SshConnections,
         Self::SshKillProcess,
+        Self::SshProcessInspect,
+        Self::SshProcessRestart,
+        Self::SshContainerInspect,
+        Self::SshContainerRestart,
+        Self::SshProcessStop,
+        Self::SshProcessReload,
+        Self::SshContainerStop,
+        Self::SshTailLog,
         Self::SshListPaths,
         Self::SshHistoryList,
         Self::SshHistoryRecord,
         Self::SshHistoryClear,
+        Self::SshWatchProcess,
+        Self::SshUnwatchProcess,
+        Self::SshListProcessWatches,
+        Self::NotifyListChannels,
+        Self::NotifyCreateChannel,
+        Self::NotifyUpdateChannel,
+        Self::NotifyDeleteChannel,
         Self::ShellOpen,
         Self::ShellWrite,
         Self::ShellResize,
@@ -253,6 +303,7 @@ impl RpcMethod {
             Self::HostsCreate => "hosts.create",
             Self::HostsUpdate => "hosts.update",
             Self::HostsDelete => "hosts.delete",
+            Self::HostsForgetKey => "hosts.forgetKey",
             Self::SshOpen => "ssh.open",
             Self::SshWrite => "ssh.write",
             Self::SshResize => "ssh.resize",
@@ -263,10 +314,25 @@ impl RpcMethod {
             Self::SshProcesses => "ssh.processes",
             Self::SshConnections => "ssh.connections",
             Self::SshKillProcess => "ssh.killProcess",
+            Self::SshProcessInspect => "ssh.processInspect",
+            Self::SshProcessRestart => "ssh.processRestart",
+            Self::SshContainerInspect => "ssh.containerInspect",
+            Self::SshContainerRestart => "ssh.containerRestart",
+            Self::SshProcessStop => "ssh.processStop",
+            Self::SshProcessReload => "ssh.processReload",
+            Self::SshContainerStop => "ssh.containerStop",
+            Self::SshTailLog => "ssh.tailLog",
             Self::SshListPaths => "ssh.listPaths",
             Self::SshHistoryList => "ssh.historyList",
             Self::SshHistoryRecord => "ssh.historyRecord",
             Self::SshHistoryClear => "ssh.historyClear",
+            Self::SshWatchProcess => "ssh.watchProcess",
+            Self::SshUnwatchProcess => "ssh.unwatchProcess",
+            Self::SshListProcessWatches => "ssh.listProcessWatches",
+            Self::NotifyListChannels => "notify.listChannels",
+            Self::NotifyCreateChannel => "notify.createChannel",
+            Self::NotifyUpdateChannel => "notify.updateChannel",
+            Self::NotifyDeleteChannel => "notify.deleteChannel",
             Self::ShellOpen => "shell.open",
             Self::ShellWrite => "shell.write",
             Self::ShellResize => "shell.resize",
@@ -661,6 +727,11 @@ pub struct CreateHostParams {
     /// Password or key passphrase, stored in the OS credential store and
     /// never readable back through the protocol.
     pub secret: Option<String>,
+    /// The login user's sudo password, kept the same way. Optional: hosts
+    /// where the login user is root or already holds the needed rights have
+    /// no use for it.
+    #[serde(default)]
+    pub sudo_secret: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
@@ -679,6 +750,12 @@ pub struct UpdateHostParams {
     pub secret: Option<String>,
     /// Removes the stored secret. Wins over `secret`.
     pub clear_secret: bool,
+    /// `None` keeps the stored sudo password; `Some` replaces it.
+    #[serde(default)]
+    pub sudo_secret: Option<String>,
+    /// Removes the stored sudo password. Wins over `sudo_secret`.
+    #[serde(default)]
+    pub clear_sudo_secret: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
@@ -691,6 +768,24 @@ pub struct HostResult {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteHostParams {
     pub host_id: HostId,
+}
+
+/// Drops the trust-on-first-use key recorded for a host's endpoint.
+///
+/// Needed after a server is rebuilt or its host key is rotated: the connection
+/// is refused until the recorded fingerprint is retired, and doing that by hand
+/// would mean editing the daemon's database.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetHostKeyParams {
+    pub host_id: HostId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetHostKeyResult {
+    /// False when nothing was recorded for the endpoint in the first place.
+    pub forgotten: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
@@ -896,6 +991,20 @@ pub struct WriteSftpFileParams {
     pub session_id: SftpSessionId,
     pub path: String,
     pub content_base64: String,
+    /// The mtime the editor saw when it last read or wrote the file. When set,
+    /// the daemon refuses the write with `Conflict` if the file on the host has
+    /// changed since, instead of silently overwriting someone else's edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expected_modified_at: Option<UtcTimestamp>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteSftpFileResult {
+    pub size: u64,
+    /// The mtime after the write, to hand back as `expected_modified_at` next time.
+    pub modified_at: Option<UtcTimestamp>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
@@ -960,6 +1069,11 @@ pub struct ListHostProcessesParams {
 #[serde(rename_all = "camelCase")]
 pub struct ListHostProcessesResult {
     pub items: Vec<HostProcess>,
+    /// Why container names and images are missing from `items`, when a
+    /// container runtime is installed but would not answer the login user.
+    /// Without this the blank column looks like a bug rather than a
+    /// permission to grant.
+    pub runtime_notice: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
@@ -981,6 +1095,51 @@ pub struct KillHostProcessParams {
     pub pid: u32,
     /// `TERM` or `KILL`. `None` sends `TERM`.
     pub signal: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectHostProcessParams {
+    pub session_id: SshSessionId,
+    pub pid: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostProcessDetailsResult {
+    pub details: HostProcessDetails,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectHostContainerParams {
+    pub session_id: SshSessionId,
+    pub container_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HostContainerDetailsResult {
+    pub details: HostContainerDetails,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TailHostLogParams {
+    pub session_id: SshSessionId,
+    pub source: HostLogSource,
+    /// File path, systemd unit, or container id depending on `source`.
+    pub target: String,
+    /// Last N lines to return. `0` uses the daemon default.
+    pub lines: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TailHostLogResult {
+    pub text: String,
+    pub source: HostLogSource,
+    pub target: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
@@ -1052,4 +1211,75 @@ pub struct PackDownloadSftpParams {
     pub remote_path: String,
     /// Local directory the archive is extracted into.
     pub local_dir: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchHostProcessParams {
+    pub session_id: SshSessionId,
+    pub pid: u32,
+    /// Which notification channel the alert goes to. Required: a watch that
+    /// silently picked a default would notify the wrong group.
+    pub channel_id: NotifyChannelId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UnwatchHostProcessParams {
+    pub session_id: SshSessionId,
+    pub watch_id: ProcessWatchId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListProcessWatchesParams {
+    pub session_id: Option<SshSessionId>,
+    pub host_id: Option<HostId>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessWatchResult {
+    pub watch: ProcessWatch,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListProcessWatchesResult {
+    pub items: Vec<ProcessWatch>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListNotifyChannelsResult {
+    pub items: Vec<NotifyChannel>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateNotifyChannelParams {
+    pub name: String,
+    pub webhook_url: String,
+    pub secret: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateNotifyChannelParams {
+    pub channel_id: NotifyChannelId,
+    pub name: String,
+    pub webhook_url: String,
+    pub secret: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteNotifyChannelParams {
+    pub channel_id: NotifyChannelId,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyChannelResult {
+    pub channel: NotifyChannel,
 }

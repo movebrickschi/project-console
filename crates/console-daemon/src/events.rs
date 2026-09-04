@@ -34,6 +34,12 @@ impl DomainEventBus {
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<DomainEvent> {
         self.sender.subscribe()
     }
+
+    /// Whether any client connection is currently receiving events. Periodic
+    /// producers use this to stand down while no GUI is attached.
+    pub(crate) fn has_subscribers(&self) -> bool {
+        self.sender.receiver_count() > 0
+    }
 }
 
 /// Returns the topic that owns an event.

@@ -4,15 +4,14 @@ import { computed, ref, watch } from "vue";
 import { api } from "../api/client";
 import { isNotFound, toDaemonError, type DaemonError } from "../api/errors";
 import type { ShellSessionId, ShellSessionInfo, SubscriptionId } from "../api/generated";
-import { base64ToBytes, bytesToBase64 } from "../utils/base64";
+import { bytesToBase64 } from "../utils/base64";
 import { useConnectionStore } from "./connection";
+import { createSessionStream, type DataSink } from "./sessionStream";
 import { DEFAULT_COLS, DEFAULT_ROWS } from "./sshSessions";
 import { useUiStore } from "./ui";
 import { useWorkspaceTabsStore } from "./workspaceTabs";
 
 const INPUT_CHUNK_BYTES = 32 * 1024;
-
-type DataSink = (bytes: Uint8Array) => void;
 
 function isActive(session: ShellSessionInfo): boolean {
   return session.state === "connecting" || session.state === "connected";
@@ -32,9 +31,6 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
   const error = ref<DaemonError | null>(null);
   const subscriptionId = ref<SubscriptionId | null>(null);
 
-  const sinks = new Map<ShellSessionId, DataSink>();
-  const watermarks = new Map<ShellSessionId, number>();
-  const attaching = new Set<ShellSessionId>();
   const dismissed = new Set<ShellSessionId>();
 
   const activeSessions = computed(() => sessions.value.filter(isActive));
@@ -53,6 +49,14 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
       sessions.value.push(session);
     }
   }
+
+  const stream = createSessionStream<ShellSessionInfo>({
+    fetchPage: (sessionId, afterSeq) => api.attachShellSession({ sessionId, afterSeq }),
+    applySession: upsert,
+    reportError: (caught) => {
+      error.value = toDaemonError(caught);
+    },
+  });
 
   async function ensureSubscribed(): Promise<void> {
     if (subscriptionId.value !== null) {
@@ -104,50 +108,6 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     return result.session;
   }
 
-  async function attach(sessionId: ShellSessionId): Promise<void> {
-    if (attaching.has(sessionId)) {
-      return;
-    }
-    attaching.add(sessionId);
-    try {
-      for (;;) {
-        const after = watermarks.get(sessionId) ?? 0;
-        const result = await api.attachShellSession({
-          sessionId,
-          afterSeq: after === 0 ? null : after,
-        });
-        upsert(result.session);
-        const sink = sinks.get(sessionId);
-        for (const chunk of result.chunks) {
-          if (chunk.seq <= (watermarks.get(sessionId) ?? 0)) {
-            continue;
-          }
-          sink?.(base64ToBytes(chunk.dataBase64));
-          watermarks.set(sessionId, chunk.seq);
-        }
-        if (!result.more) {
-          break;
-        }
-      }
-    } catch (caught) {
-      error.value = toDaemonError(caught);
-    } finally {
-      attaching.delete(sessionId);
-    }
-  }
-
-  function registerSink(sessionId: ShellSessionId, sink: DataSink): () => void {
-    sinks.set(sessionId, sink);
-    watermarks.set(sessionId, 0);
-    void attach(sessionId);
-    return () => {
-      if (sinks.get(sessionId) === sink) {
-        sinks.delete(sessionId);
-        watermarks.delete(sessionId);
-      }
-    };
-  }
-
   async function sendInput(sessionId: ShellSessionId, text: string): Promise<void> {
     const bytes = new TextEncoder().encode(text);
     try {
@@ -185,8 +145,7 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
 
   function dropLocal(sessionId: ShellSessionId): void {
     dismissed.add(sessionId);
-    sinks.delete(sessionId);
-    watermarks.delete(sessionId);
+    stream.forget(sessionId);
     sessions.value = sessions.value.filter((session) => session.id !== sessionId);
     workspace.forget(`shell:${sessionId}`);
     if (activeSessionId.value === sessionId) {
@@ -263,28 +222,20 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     workspace.select(`shell:${sessionId}`);
   }
 
+  /** Resynchronizes every watched terminal after the event stream lost ground. */
+  function reattachAll(): void {
+    for (const sessionId of stream.watched()) {
+      void stream.attach(sessionId);
+    }
+  }
+
   connection.addEventListener((notification) => {
     switch (notification.type) {
-      case "shell.data": {
-        const chunk = notification.payload.chunk;
-        const sink = sinks.get(chunk.sessionId);
-        if (sink === undefined || attaching.has(chunk.sessionId)) {
-          return;
-        }
-        const watermark = watermarks.get(chunk.sessionId) ?? 0;
-        if (chunk.seq <= watermark) {
-          return;
-        }
-        if (watermark > 0 && chunk.seq > watermark + 1) {
-          void attach(chunk.sessionId);
-          return;
-        }
-        sink(base64ToBytes(chunk.dataBase64));
-        watermarks.set(chunk.sessionId, chunk.seq);
+      case "shell.data":
+        stream.accept(notification.payload.chunk);
         break;
-      }
       case "shell.gap":
-        void attach(notification.payload.gap.sessionId);
+        void stream.attach(notification.payload.gap.sessionId);
         break;
       case "shell.session_changed": {
         const session = notification.payload.session;
@@ -297,9 +248,7 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
       case "events.dropped":
         if (loaded.value) {
           void refresh();
-          for (const sessionId of sinks.keys()) {
-            void attach(sessionId);
-          }
+          reattachAll();
         }
         break;
       default:
@@ -316,9 +265,7 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
       }
       void (async () => {
         await refresh();
-        for (const sessionId of sinks.keys()) {
-          void attach(sessionId);
-        }
+        reattachAll();
       })();
     },
   );
@@ -336,8 +283,9 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     rename,
     duplicate,
     reconnect,
-    attach,
-    registerSink,
+    attach: stream.attach,
+    registerSink: (sessionId: ShellSessionId, sink: DataSink) =>
+      stream.registerSink(sessionId, sink),
     sendInput,
     resize,
     close,

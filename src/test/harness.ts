@@ -6,6 +6,8 @@ import type {
   ConnectionStatus,
   EventNotification,
   Host,
+  NotifyChannel,
+  ProcessWatch,
   Project,
   Run,
   RpcMethod,
@@ -16,6 +18,7 @@ import type {
   ShellSessionInfo,
   SshSessionInfo,
 } from "../api/generated";
+import { setClipboardText } from "./tauri-clipboard";
 import { setInvokeHandler } from "./tauri-core";
 import { emitHostEvent, resetHostEvents } from "./tauri-event";
 import { resetNotifications } from "./tauri-notification";
@@ -117,6 +120,7 @@ export function sampleHost(overrides: Partial<Host> = {}): Host {
     group: "",
     tags: ["centos"],
     hasSecret: true,
+    hasSudoSecret: false,
     createdAt: "2026-07-01T00:00:00Z",
     updatedAt: "2026-07-02T00:00:00Z",
     lastConnectedAt: null,
@@ -205,6 +209,34 @@ export function sampleSftpTransfer(overrides: Partial<SftpTransfer> = {}): SftpT
   };
 }
 
+export function sampleNotifyChannel(overrides: Partial<NotifyChannel> = {}): NotifyChannel {
+  return {
+    id: "channel-1",
+    name: "运维群",
+    webhookUrl: "https://oapi.dingtalk.com/robot/send?access_token=abcdef0123456789",
+    secret: null,
+    createdAt: "2026-07-01T00:00:00Z",
+    updatedAt: "2026-07-02T00:00:00Z",
+    ...overrides,
+  };
+}
+
+export function sampleProcessWatch(overrides: Partial<ProcessWatch> = {}): ProcessWatch {
+  return {
+    id: "watch-1",
+    hostId: "host-1",
+    channelId: "channel-1",
+    kind: "systemd",
+    target: "nginx.service",
+    label: "Nginx",
+    scope: "system",
+    createdAt: "2026-07-01T00:00:00Z",
+    updatedAt: "2026-07-02T00:00:00Z",
+    lastError: null,
+    ...overrides,
+  };
+}
+
 export function sampleSettings(overrides: Partial<Settings> = {}): Settings {
   return {
     theme: "system",
@@ -232,6 +264,7 @@ export function installFakeHost(handlers: RpcHandlers = {}): FakeHost {
   resetDaemonBridge();
   resetNotifications();
   resetWindow();
+  setClipboardText(null);
   setActivePinia(createPinia());
   Object.defineProperty(window, "__TAURI_INTERNALS__", {
     configurable: true,

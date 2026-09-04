@@ -169,8 +169,8 @@ impl ProcessManager {
         }
     }
 
-    /// Reconciles snapshots that cannot still be owned by this daemon instance,
-    /// then starts eligible commands before IPC is published.
+    /// Reconciles snapshots that cannot still be owned by this daemon instance.
+    /// Runs before IPC is published so no client ever sees a stale active row.
     pub(crate) async fn initialize(&self) -> ProcessManagerResult<()> {
         let reconciled = self
             .inner
@@ -185,20 +185,37 @@ impl ProcessManager {
         }
 
         self.prune_run_history().await;
-
-        let mut autostarts = JoinSet::new();
-        for command in self.inner.commands.list_autostart().await? {
-            let manager = self.clone();
-            autostarts.spawn(async move {
-                manager.start_autostart(command).await;
-            });
-        }
-        while let Some(result) = autostarts.join_next().await {
-            if let Err(error) = result {
-                warn!(%error, "autostart supervisor task failed");
-            }
-        }
         Ok(())
+    }
+
+    /// Starts every autostart command on a background task.
+    ///
+    /// Called once IPC is published: a command whose binary is missing retries
+    /// its spawn with backoff for close to eight seconds, and the GUI's
+    /// discovery of the daemon must not wait behind that.
+    pub(crate) fn spawn_autostarts(&self) -> JoinHandle<()> {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let commands = match manager.inner.commands.list_autostart().await {
+                Ok(commands) => commands,
+                Err(error) => {
+                    warn!(%error, "listing autostart commands failed");
+                    return;
+                }
+            };
+            let mut autostarts = JoinSet::new();
+            for command in commands {
+                let manager = manager.clone();
+                autostarts.spawn(async move {
+                    manager.start_autostart(command).await;
+                });
+            }
+            while let Some(result) = autostarts.join_next().await {
+                if let Err(error) = result {
+                    warn!(%error, "autostart supervisor task failed");
+                }
+            }
+        })
     }
 
     async fn start_autostart(&self, command: Command) {

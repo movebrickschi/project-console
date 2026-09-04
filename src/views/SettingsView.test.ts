@@ -1,12 +1,20 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
-import type { Settings, UpdateSettingsParams } from "../api/generated";
+import type {
+  CreateNotifyChannelParams,
+  DeleteNotifyChannelParams,
+  NotifyChannel,
+  Settings,
+  UpdateNotifyChannelParams,
+  UpdateSettingsParams,
+} from "../api/generated";
 import { useConnectionStore } from "../stores/connection";
 import { useUiStore } from "../stores/ui";
 import {
   installFakeHost,
   sampleCommand,
+  sampleNotifyChannel,
   sampleProject,
   sampleRun,
   sampleSettings,
@@ -18,11 +26,14 @@ interface Fixtures {
   host: FakeHost;
   saved: UpdateSettingsParams[];
   shutdowns: { force: boolean }[];
+  channels: NotifyChannel[];
+  channelDeletes: string[];
 }
 
-function setup(overrides: Partial<Settings> = {}): Fixtures {
+function setup(overrides: Partial<Settings> = {}, channels: NotifyChannel[] = []): Fixtures {
   const saved: UpdateSettingsParams[] = [];
   const shutdowns: { force: boolean }[] = [];
+  const channelDeletes: string[] = [];
   let current = sampleSettings(overrides);
 
   const host = installFakeHost({
@@ -32,6 +43,24 @@ function setup(overrides: Partial<Settings> = {}): Fixtures {
       saved.push(params);
       current = params.settings;
       return { settings: current };
+    },
+    "notify.listChannels": () => ({ items: [...channels] }),
+    "notify.createChannel": (params: CreateNotifyChannelParams) => {
+      const channel = sampleNotifyChannel({ id: `channel-${channels.length + 1}`, ...params });
+      channels.push(channel);
+      return { channel };
+    },
+    "notify.updateChannel": (params: UpdateNotifyChannelParams) => {
+      const index = channels.findIndex((item) => item.id === params.channelId);
+      const channel = sampleNotifyChannel({ ...channels[index], ...params, id: params.channelId });
+      channels.splice(index, 1, channel);
+      return { channel };
+    },
+    "notify.deleteChannel": (params: DeleteNotifyChannelParams) => {
+      channelDeletes.push(params.channelId);
+      const index = channels.findIndex((item) => item.id === params.channelId);
+      channels.splice(index, 1);
+      return { deleted: true };
     },
     "system.info": () => ({
       info: {
@@ -55,7 +84,11 @@ function setup(overrides: Partial<Settings> = {}): Fixtures {
     "runs.list": () => ({ items: [sampleRun()] }),
   });
 
-  return { host, saved, shutdowns };
+  return { host, saved, shutdowns, channels, channelDeletes };
+}
+
+function buttonByText(wrapper: ReturnType<typeof mount>, text: string) {
+  return wrapper.findAll("button").find((button) => button.text() === text);
 }
 
 async function mountView() {
@@ -186,8 +219,127 @@ describe("SettingsView", () => {
     expect(wrapper.get("#setting-max-files-error").text()).toContain("must be between 1 and 4096");
   });
 
+  it("lists notification channels with the token masked and adds a new one", async () => {
+    const fixtures = setup({}, [
+      sampleNotifyChannel({ secret: "SEC" }),
+    ]);
+    const wrapper = await mountView();
+
+    const panel = wrapper.get("[aria-label='告警通知渠道']");
+    expect(panel.text()).toContain("运维群");
+    expect(panel.text()).toContain("已加签");
+    expect(panel.text()).toContain("access_token=abcd…6789");
+    expect(panel.text()).not.toContain("abcdef0123456789");
+
+    await buttonByText(wrapper, "新增渠道")?.trigger("click");
+    await wrapper.get("#channel-name").setValue("研发群");
+    await wrapper
+      .get("#channel-webhook")
+      .setValue("https://oapi.dingtalk.com/robot/send?access_token=devdevdevdev");
+    await wrapper.get("form[aria-label='新增通知渠道']").trigger("submit");
+    await flushPromises();
+
+    expect(fixtures.channels.map((channel) => channel.name)).toEqual(["运维群", "研发群"]);
+    expect(fixtures.host.calls.find((call) => call.method === "notify.createChannel")?.params).toEqual({
+      name: "研发群",
+      webhookUrl: "https://oapi.dingtalk.com/robot/send?access_token=devdevdevdev",
+      secret: null,
+    });
+    expect(wrapper.find("form[aria-label='新增通知渠道']").exists()).toBe(false);
+    expect(panel.text()).toContain("研发群");
+    // Channels are not part of the settings form, so no settings save happened.
+    expect(fixtures.saved).toHaveLength(0);
+  });
+
+  it("refuses an obviously wrong webhook before calling the daemon", async () => {
+    const fixtures = setup();
+    const wrapper = await mountView();
+
+    expect(wrapper.text()).toContain("还没有渠道");
+    await buttonByText(wrapper, "新增渠道")?.trigger("click");
+    await wrapper.get("#channel-name").setValue("研发群");
+    await wrapper.get("#channel-webhook").setValue("http://example.com/hook");
+    await wrapper.get("form[aria-label='新增通知渠道']").trigger("submit");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("需要是 https 的钉钉机器人地址");
+    expect(fixtures.host.calls.some((call) => call.method === "notify.createChannel")).toBe(false);
+  });
+
+  it("edits a channel in place and surfaces daemon field errors", async () => {
+    const fixtures = setup({}, [sampleNotifyChannel()]);
+    const wrapper = await mountView();
+
+    await buttonByText(wrapper, "编辑")?.trigger("click");
+    expect((wrapper.get("#channel-name").element as HTMLInputElement).value).toBe("运维群");
+    await wrapper.get("#channel-name").setValue("值班群");
+    await wrapper.get("form[aria-label='编辑通知渠道']").trigger("submit");
+    await flushPromises();
+
+    expect(fixtures.channels[0]?.name).toBe("值班群");
+    expect(wrapper.get("[aria-label='告警通知渠道']").text()).toContain("值班群");
+
+    fixtures.host.setHandlers({
+      "notify.updateChannel": () => {
+        throw {
+          code: -32022,
+          message: "another channel already uses this name",
+          data: { field: "name" },
+        };
+      },
+    });
+    await buttonByText(wrapper, "编辑")?.trigger("click");
+    await wrapper.get("#channel-name").setValue("重名");
+    await wrapper.get("form[aria-label='编辑通知渠道']").trigger("submit");
+    await flushPromises();
+    expect(wrapper.text()).toContain("another channel already uses this name");
+  });
+
+  it("deletes an unused channel after confirmation and explains a refusal", async () => {
+    const fixtures = setup({}, [sampleNotifyChannel()]);
+    const wrapper = await mountView();
+
+    await buttonByText(wrapper, "删除")?.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("确定删除「运维群」");
+    expect(fixtures.channelDeletes).toHaveLength(0);
+
+    fixtures.host.setHandlers({
+      "notify.deleteChannel": () => {
+        throw {
+          code: -32022,
+          message: "still used by 2 process alert(s): Nginx、Java",
+          data: { field: "channelId", watches: ["Nginx", "Java"] },
+        };
+      },
+    });
+    const dialogButtons = wrapper.findAll("[role='dialog'] button");
+    await dialogButtons.at(-1)?.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("还有 2 个进程告警在用这个渠道（Nginx、Java）");
+    expect(fixtures.channels).toHaveLength(1);
+
+    fixtures.host.setHandlers({
+      "notify.deleteChannel": (params: DeleteNotifyChannelParams) => {
+        fixtures.channelDeletes.push(params.channelId);
+        fixtures.channels.splice(0, fixtures.channels.length);
+        return { deleted: true };
+      },
+    });
+    await wrapper.findAll("[role='dialog'] button").at(-1)?.trigger("click");
+    await flushPromises();
+    expect(fixtures.channelDeletes).toEqual(["channel-1"]);
+    expect(wrapper.find("[role='dialog']").exists()).toBe(false);
+    expect(wrapper.text()).toContain("还没有渠道");
+  });
+
   it("exports diagnostics without credentials or environment values", async () => {
-    setup();
+    setup({}, [
+      sampleNotifyChannel({
+        webhookUrl: "https://oapi.dingtalk.com/robot/send?access_token=secret-token",
+        secret: "sec-key",
+      }),
+    ]);
     const wrapper = await mountView();
 
     const generate = wrapper
@@ -203,6 +355,11 @@ describe("SettingsView", () => {
     // Values are redacted; only variable names are exported.
     expect(report).not.toContain("super-secret");
     expect(report).not.toContain("token\":");
+    // Channels show up as a count only; no webhook, secret or group name leaks.
+    expect(report).not.toContain("secret-token");
+    expect(report).not.toContain("sec-key");
+    expect(report).not.toContain("运维群");
+    expect(report).toContain("\"notifyChannelCount\": 1");
     expect(report).toContain("\"activeRuns\": 1");
     expect(wrapper.text()).toContain("不包含会话凭据");
 

@@ -14,12 +14,18 @@ import type {
 } from "../api/generated";
 import { base64ToBytes, bytesToBase64 } from "../utils/base64";
 import { posixParent } from "../utils/posix";
+import { decodeUtf8Text, encodeUtf8Text } from "../utils/textEncoding";
 import { useConnectionStore } from "./connection";
 import { useUiStore } from "./ui";
 import { useWorkspaceTabsStore } from "./workspaceTabs";
 
-/** 停止输入这么久之后自动保存在线编辑内容。 */
-export const AUTO_SAVE_DELAY_MS = 1_000;
+/**
+ * 停止输入这么久之后自动保存在线编辑内容。
+ *
+ * 写回的是线上机器的真实文件，太短的间隔容易把敲了一半的配置推上去；
+ * 这里取一个「停下来想一想」的长度，Ctrl+S 仍然立即保存。
+ */
+export const AUTO_SAVE_DELAY_MS = 2_500;
 
 /** 每个 SFTP 会话的浏览状态：当前目录、条目与目录树缓存。 */
 export interface SftpBrowseState {
@@ -49,11 +55,13 @@ export interface SftpEditorState {
   status: SftpEditorStatus;
   errorMessage: string | null;
   /**
-   * 打开时记录的远端 mtime，仅用于展示。保存策略是 last-write-wins：
-   * 写回前不做冲突检测，远端在编辑期间的外部修改会被覆盖。
+   * 最近一次读到/写出时的远端 mtime。保存时原样交给守护进程做冲突检测：
+   * 远端在编辑期间被别人改过就拒绝写入（`Conflict`），由用户决定覆盖还是放弃。
    */
   modifiedAt: string | null;
   size: number;
+  /** 文件带 UTF-8 BOM 时为 true，保存时原样写回，避免静默改掉文件头。 */
+  bom: boolean;
 }
 
 function transferVerb(kind: SftpTransfer["kind"]): string {
@@ -577,8 +585,9 @@ export const useSftpStore = defineStore("sftp", () => {
   /**
    * 在线打开一个文本文件进入编辑态。
    *
-   * 超过编辑上限（守护进程报 `FileTooLarge`）或内容含 NUL 字节（二进制
-   * 特征）时拒绝进入编辑器并引导下载。
+   * 超过编辑上限（守护进程报 `FileTooLarge`）、内容含 NUL 字节（二进制
+   * 特征）或不是合法 UTF-8（如 GBK 编码，保存时会被改写成乱码）时拒绝进入
+   * 编辑器并引导下载。
    */
   async function openFile(sessionId: SftpSessionId, entry: SftpEntry): Promise<void> {
     try {
@@ -588,17 +597,25 @@ export const useSftpStore = defineStore("sftp", () => {
         ui.notify("error", `「${entry.name}」是二进制文件，无法在线编辑，请下载后查看`);
         return;
       }
-      const content = new TextDecoder().decode(bytes);
+      const decoded = decodeUtf8Text(bytes);
+      if (decoded === null) {
+        ui.notify(
+          "error",
+          `「${entry.name}」不是 UTF-8 编码，在线编辑会破坏原有编码，请下载后用本地编辑器修改`,
+        );
+        return;
+      }
       editor.value = {
         sessionId,
         path: entry.path,
         name: entry.name,
-        content,
-        savedContent: content,
+        content: decoded.text,
+        savedContent: decoded.text,
         status: "saved",
         errorMessage: null,
         modifiedAt: result.modifiedAt,
         size: result.size,
+        bom: decoded.bom,
       };
     } catch (caught) {
       const failure = toDaemonError(caught);
@@ -646,8 +663,13 @@ export const useSftpStore = defineStore("sftp", () => {
     scheduleAutoSave();
   }
 
-  /** 立即写回远端（Ctrl+S 或防抖到期）。返回是否成功。 */
-  async function saveEditor(): Promise<boolean> {
+  /**
+   * 立即写回远端（Ctrl+S 或防抖到期）。返回是否成功。
+   *
+   * 默认带上打开/上次保存时的 mtime，远端文件在此期间被别人改过会以
+   * `Conflict` 拒绝；`force` 用于用户看过提示后明确选择覆盖。
+   */
+  async function saveEditor(options: { force?: boolean } = {}): Promise<boolean> {
     const state = editor.value;
     if (state === null) {
       return true;
@@ -667,16 +689,25 @@ export const useSftpStore = defineStore("sftp", () => {
     state.status = "saving";
     state.errorMessage = null;
     try {
-      await api.writeSftpFile({
+      const expected = options.force ? null : state.modifiedAt;
+      const result = await api.writeSftpFile({
         sessionId: state.sessionId,
         path: state.path,
-        contentBase64: bytesToBase64(new TextEncoder().encode(snapshot)),
+        contentBase64: bytesToBase64(encodeUtf8Text(snapshot, state.bom)),
+        ...(expected === null ? {} : { expectedModifiedAt: expected }),
       });
+      if (editor.value === state) {
+        state.modifiedAt = result.modifiedAt;
+        state.size = result.size;
+      }
     } catch (caught) {
       const failure = toDaemonError(caught);
       if (editor.value === state) {
         state.status = "failed";
-        state.errorMessage = failure.message;
+        state.errorMessage =
+          failure.code === ErrorCode.Conflict
+            ? "服务器上的文件在你编辑期间被别人改过，本次未保存。「重试保存」会用当前内容覆盖服务器版本；「放弃修改」后重新打开可查看最新内容。"
+            : failure.message;
       }
       return false;
     }

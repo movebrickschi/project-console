@@ -33,6 +33,21 @@ impl ScrollbackBuffer {
         self.chunks.front().map(|chunk| chunk.seq)
     }
 
+    /// Lowers the budget to `limit_bytes` and evicts down to it right away.
+    ///
+    /// An ended console will never produce another byte, but its tab stays
+    /// until the operator dismisses it. Keeping the tail preserves what the
+    /// terminal needs to show without holding the full buffer.
+    pub(crate) fn shrink_to(&mut self, limit_bytes: usize) {
+        self.limit_bytes = self.limit_bytes.min(limit_bytes);
+        while self.total_bytes > self.limit_bytes && self.chunks.len() > 1 {
+            if let Some(evicted) = self.chunks.pop_front() {
+                self.total_bytes -= evicted.data_base64.len();
+            }
+        }
+        self.chunks.shrink_to_fit();
+    }
+
     pub(crate) fn chunks_after(
         &self,
         after_seq: Option<u64>,

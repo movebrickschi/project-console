@@ -5,18 +5,21 @@ import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 
 import { api } from "../api/client";
 import { toDaemonError, type DaemonError } from "../api/errors";
-import type { DaemonInfo, Settings, ThemePreference } from "../api/generated";
+import type { DaemonInfo, NotifyChannel, Settings, ThemePreference } from "../api/generated";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
 import LoadingState from "../components/LoadingState.vue";
+import NotifyChannelForm from "../components/NotifyChannelForm.vue";
 import { useCommandsStore } from "../stores/commands";
 import { useConnectionStore } from "../stores/connection";
+import { useNotifyChannelsStore } from "../stores/notifyChannels";
 import { useProjectsStore } from "../stores/projects";
 import { useRunsStore } from "../stores/runs";
 import { useSettingsStore } from "../stores/settings";
 import { useUiStore } from "../stores/ui";
 import { buildDiagnostics, formatDiagnostics } from "../utils/diagnostics";
 import { formatBytes, formatDuration, formatTimestamp } from "../utils/format";
+import { channelInUseMessage, maskWebhook } from "../utils/notifyChannel";
 
 const MIB = 1_024 * 1_024;
 const MIN_STOP_TIMEOUT_MS = 100;
@@ -29,6 +32,7 @@ const connection = useConnectionStore();
 const projects = useProjectsStore();
 const commands = useCommandsStore();
 const runs = useRunsStore();
+const channels = useNotifyChannelsStore();
 const ui = useUiStore();
 
 const theme = ref<ThemePreference>("system");
@@ -48,6 +52,12 @@ const diagnostics = ref<string | null>(null);
 const copyState = ref<"idle" | "copied" | "failed">("idle");
 const shutdownOpen = ref(false);
 const shuttingDown = ref(false);
+
+/** `null` closed; a channel edits it; `"new"` creates one. */
+const channelEditor = ref<NotifyChannel | "new" | null>(null);
+const channelDeleting = ref<NotifyChannel | null>(null);
+const channelDeleteBusy = ref(false);
+const channelDeleteError = ref<string | null>(null);
 
 const THEMES: { value: ThemePreference; label: string }[] = [
   { value: "system", label: "跟随系统" },
@@ -194,11 +204,41 @@ async function generateDiagnostics(): Promise<void> {
     info: info.value,
     health: connection.health,
     settings: settings.settings,
+    notifyChannelCount: channels.loaded ? channels.items.length : null,
     projects: projects.items,
     commands: projects.items.flatMap((project) => commands.list(project.id)),
     runs: Object.values(runs.byCommand).flat(),
   });
   diagnostics.value = formatDiagnostics(report);
+}
+
+function channelSaved(channel: NotifyChannel): void {
+  const created = channelEditor.value === "new";
+  channelEditor.value = null;
+  ui.notify("success", created ? `已添加渠道「${channel.name}」` : "渠道已更新");
+}
+
+async function confirmChannelDelete(): Promise<void> {
+  const channel = channelDeleting.value;
+  if (channel === null) {
+    return;
+  }
+  channelDeleteBusy.value = true;
+  channelDeleteError.value = null;
+  try {
+    await channels.remove(channel.id);
+    channelDeleting.value = null;
+    ui.notify("success", `已删除渠道「${channel.name}」`);
+  } catch (caught) {
+    channelDeleteError.value = channelInUseMessage(toDaemonError(caught));
+  } finally {
+    channelDeleteBusy.value = false;
+  }
+}
+
+function cancelChannelDelete(): void {
+  channelDeleting.value = null;
+  channelDeleteError.value = null;
 }
 
 async function copyDiagnostics(): Promise<void> {
@@ -245,7 +285,7 @@ watch(
 );
 
 onMounted(async () => {
-  await settings.ensureLoaded();
+  await Promise.all([settings.ensureLoaded(), channels.ensureLoaded()]);
   await loadInfo();
 });
 </script>
@@ -308,7 +348,7 @@ onMounted(async () => {
             登录时启动守护进程
           </label>
           <p class="field-hint">
-            注册的是控制台本身，它启动后会自己拉起守护进程，因此登录时不会多出一个控制台窗口。
+            注册的是控制台本身，它启动后会自己拉起守护进程。登录时只在托盘出现图标，不会弹出窗口，点托盘图标即可打开。
           </p>
         </div>
 
@@ -437,6 +477,68 @@ onMounted(async () => {
       </div>
     </form>
 
+    <div class="card panel" aria-label="告警通知渠道">
+      <div class="panel-title">
+        <h2>告警通知渠道</h2>
+        <button
+          type="button"
+          class="button"
+          :disabled="!connection.isConnected || channelEditor !== null"
+          @click="channelEditor = 'new'"
+        >
+          新增渠道
+        </button>
+      </div>
+      <p class="field-hint panel-lead">
+        每个渠道对应一个钉钉群机器人。开启某个进程的告警时，在进程详情里选择发到哪个渠道；不同进程可以选不同的群。
+      </p>
+
+      <ErrorNotice v-if="channels.error" :error="channels.error" @retry="channels.refresh()" />
+      <LoadingState v-else-if="channels.loading && !channels.loaded" />
+      <template v-else>
+        <p v-if="channels.items.length === 0 && channelEditor === null" class="empty muted">
+          还没有渠道。先新增一个，进程详情里才能开启告警。
+        </p>
+        <ul v-else-if="channels.items.length" class="channel-list">
+          <li v-for="channel in channels.items" :key="channel.id" class="channel-row">
+            <div class="channel-main">
+              <strong class="channel-name">{{ channel.name }}</strong>
+              <span class="mono muted channel-url" :title="maskWebhook(channel.webhookUrl)">
+                {{ maskWebhook(channel.webhookUrl) }}
+              </span>
+              <span v-if="channel.secret" class="tag">已加签</span>
+            </div>
+            <div class="channel-actions">
+              <button
+                type="button"
+                class="button button--small"
+                :disabled="channelEditor !== null"
+                @click="channelEditor = channel"
+              >
+                编辑
+              </button>
+              <button
+                type="button"
+                class="button button--small button--danger"
+                :disabled="channelEditor !== null"
+                @click="channelDeleting = channel"
+              >
+                删除
+              </button>
+            </div>
+          </li>
+        </ul>
+
+        <NotifyChannelForm
+          v-if="channelEditor !== null"
+          class="channel-editor"
+          :channel="channelEditor === 'new' ? null : channelEditor"
+          @saved="channelSaved"
+          @cancel="channelEditor = null"
+        />
+      </template>
+    </div>
+
     <div class="card panel">
       <div class="panel-title">
         <h2>守护进程</h2>
@@ -522,6 +624,18 @@ onMounted(async () => {
       @cancel="shutdownOpen = false"
       @confirm="confirmShutdown"
     />
+
+    <ConfirmDialog
+      :open="channelDeleting !== null"
+      title="删除通知渠道"
+      :message="`确定删除「${channelDeleting?.name ?? ''}」？`"
+      :detail="channelDeleteError ?? '还在用这个渠道的进程告警会阻止删除；先在进程详情里关掉它们。'"
+      confirm-label="删除"
+      danger
+      :busy="channelDeleteBusy"
+      @cancel="cancelChannelDelete"
+      @confirm="confirmChannelDelete"
+    />
   </section>
 </template>
 
@@ -555,6 +669,77 @@ onMounted(async () => {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+
+.panel-lead {
+  margin: 0;
+  padding: var(--space-2) var(--space-4) 0;
+}
+
+.empty {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  font-size: 13px;
+}
+
+.channel-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: var(--space-3) var(--space-3) var(--space-2);
+  list-style: none;
+}
+
+.channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 8px var(--space-2);
+  border-radius: var(--radius-sm);
+}
+
+.channel-row:hover {
+  background: var(--surface-hover);
+}
+
+.channel-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px var(--space-2);
+  min-width: 0;
+}
+
+.channel-name {
+  font-size: 13px;
+}
+
+.channel-url {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.tag {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--state-done-soft);
+  color: var(--state-done);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.channel-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-1);
+}
+
+.channel-editor {
+  margin: 0 var(--space-4) var(--space-4);
 }
 
 .path-preview {

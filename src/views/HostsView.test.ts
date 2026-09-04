@@ -8,7 +8,14 @@ import type {
   ListHostsParams,
   OpenSshSessionParams,
 } from "../api/generated";
-import { installFakeHost, sampleHost, sampleSshSession, type FakeHost } from "../test/harness";
+import {
+  installFakeHost,
+  sampleHost,
+  sampleProcessWatch,
+  sampleSshSession,
+  type FakeHost,
+} from "../test/harness";
+import { useUiStore } from "../stores/ui";
 import HostsView from "./HostsView.vue";
 
 interface HostFixtures {
@@ -59,6 +66,7 @@ function setup(items: Host[]): HostFixtures {
       store = store.filter((candidate) => candidate.id !== params.hostId);
       return { deleted: true };
     },
+    "ssh.listProcessWatches": () => ({ items: [] }),
     "ssh.open": (params: OpenSshSessionParams) => {
       opened.push(params);
       return { session: sampleSshSession({ hostId: params.hostId, state: "connecting" }) };
@@ -132,8 +140,85 @@ describe("HostsView", () => {
       username: "deploy",
       authMethod: "password",
       secret: "s3cret",
+      // Left blank: no sudo password is stored, none is sent.
+      sudoSecret: null,
     });
     expect(wrapper.text()).toContain("新服务器");
+  });
+
+  it("stores an optional sudo password alongside the login secret", async () => {
+    const fixtures = setup([]);
+    const wrapper = await mountView(testRouter());
+
+    await wrapper.get("button.button--primary").trigger("click");
+    await flushPromises();
+
+    await wrapper.get("#host-name").setValue("需要提权");
+    await wrapper.get("#host-address").setValue("203.0.113.8");
+    await wrapper.get("#host-username").setValue("deploy");
+    await wrapper.get("#host-secret").setValue("s3cret");
+    await wrapper.get("#host-sudo-secret").setValue("sud0 pa$$");
+    await wrapper.get("form.dialog").trigger("submit");
+    await flushPromises();
+
+    expect(fixtures.created).toHaveLength(1);
+    expect(fixtures.created[0]).toMatchObject({
+      username: "deploy",
+      secret: "s3cret",
+      sudoSecret: "sud0 pa$$",
+    });
+  });
+
+  it("refuses a sudo password with a control character before it reaches the daemon", async () => {
+    const fixtures = setup([]);
+    const wrapper = await mountView(testRouter());
+
+    await wrapper.get("button.button--primary").trigger("click");
+    await flushPromises();
+
+    await wrapper.get("#host-name").setValue("控制字符");
+    await wrapper.get("#host-address").setValue("203.0.113.9");
+    await wrapper.get("#host-username").setValue("deploy");
+    // A pasted BEL survives the input (browsers only strip line breaks).
+    await wrapper.get("#host-sudo-secret").setValue("first\u0007second");
+    await wrapper.get("form.dialog").trigger("submit");
+    await flushPromises();
+
+    expect(fixtures.created).toHaveLength(0);
+    expect(wrapper.text()).toContain("sudo 密码不能包含换行或控制字符");
+  });
+
+  it("offers to clear a stored sudo password when editing", async () => {
+    const updated: Array<{ hostId: string; sudoSecret: string | null; clearSudoSecret: boolean }> =
+      [];
+    const fixtures = setup([sampleHost({ hasSudoSecret: true })]);
+    fixtures.host.setHandlers({
+      "hosts.update": (params: {
+        hostId: string;
+        sudoSecret: string | null;
+        clearSudoSecret: boolean;
+      }) => {
+        updated.push(params);
+        return { host: sampleHost({ hasSudoSecret: false }) };
+      },
+    });
+    const wrapper = await mountView(testRouter());
+
+    const editButton = wrapper.findAll("button").find((button) => button.text() === "编辑");
+    await editButton?.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get("#host-sudo-secret").attributes("placeholder")).toBe("留空保持不变");
+    const clearBoxes = wrapper
+      .findAll("label.clear-secret")
+      .filter((label) => label.text().includes("sudo"));
+    expect(clearBoxes).toHaveLength(1);
+    await clearBoxes[0]!.get("input").setValue(true);
+    await wrapper.get("form.dialog").trigger("submit");
+    await flushPromises();
+
+    expect(updated).toHaveLength(1);
+    expect(updated[0]).toMatchObject({ hostId: "host-1", sudoSecret: null, clearSudoSecret: true });
   });
 
   it("opens a session and navigates to the terminal view", async () => {
@@ -150,6 +235,32 @@ describe("HostsView", () => {
     expect(fixtures.opened).toHaveLength(1);
     expect(fixtures.opened[0]?.hostId).toBe("host-1");
     expect(router.currentRoute.value.name).toBe("ssh");
+  });
+
+  it("forgets a recorded host key from the edit dialog", async () => {
+    const forgotten: string[] = [];
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "hosts.forgetKey": (params: { hostId: string }) => {
+        forgotten.push(params.hostId);
+        return { forgotten: true };
+      },
+    });
+    const wrapper = await mountView(testRouter());
+
+    const editButton = wrapper.findAll("button").find((button) => button.text() === "编辑");
+    await editButton?.trigger("click");
+    await flushPromises();
+
+    const forgetButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "忘记已记住的主机密钥");
+    await forgetButton?.trigger("click");
+    await flushPromises();
+
+    expect(forgotten).toEqual(["host-1"]);
+    const ui = useUiStore();
+    expect(ui.toasts.some((toast) => toast.message.includes("已忘记"))).toBe(true);
   });
 
   it("deletes a host after confirmation", async () => {
@@ -173,6 +284,89 @@ describe("HostsView", () => {
 
     expect(fixtures.deleted).toEqual(["host-1"]);
     expect(wrapper.text()).toContain("还没有登记主机");
+  });
+
+  it("names the alerts the daemon will unwind when deleting a connected host", async () => {
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "ssh.list": () => ({
+        items: [sampleSshSession({ hostId: "host-1", state: "connected" })],
+      }),
+      "ssh.listProcessWatches": () => ({
+        items: [sampleProcessWatch({ label: "Nginx" })],
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+
+    const deleteButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "删除");
+    await deleteButton?.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Nginx");
+    expect(wrapper.text()).toContain("会先从这台服务器卸下");
+
+    const dialogConfirm = wrapper
+      .findAll(".dialog button")
+      .find((button) => button.text() === "删除");
+    await dialogConfirm?.trigger("click");
+    await flushPromises();
+
+    expect(fixtures.deleted).toEqual(["host-1"]);
+  });
+
+  it("keeps the host and reports why when the daemon refuses the delete", async () => {
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "ssh.listProcessWatches": () => ({
+        items: [sampleProcessWatch({ label: "Nginx" })],
+      }),
+      "hosts.delete": () => {
+        throw {
+          code: -32005,
+          message:
+            "this host still has process alerts deployed; open a terminal to it first so they can be removed",
+        };
+      },
+    });
+    const wrapper = await mountView(testRouter());
+
+    const deleteButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "删除");
+    await deleteButton?.trigger("click");
+    await flushPromises();
+    const dialogConfirm = wrapper
+      .findAll(".dialog button")
+      .find((button) => button.text() === "删除");
+    await dialogConfirm?.trigger("click");
+    await flushPromises();
+
+    expect(fixtures.deleted).toEqual([]);
+    const ui = useUiStore();
+    expect(
+      ui.toasts.some((toast) => toast.message.startsWith("删除失败：this host still has")),
+    ).toBe(true);
+  });
+
+  it("warns that remote cron may remain when deleting without a live session", async () => {
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "ssh.listProcessWatches": () => ({
+        items: [sampleProcessWatch({ label: "Nginx" })],
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+
+    const deleteButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "删除");
+    await deleteButton?.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("否则删除会被拒绝");
+    expect(wrapper.text()).toContain("Nginx");
   });
 
   it("imports hosts from a JSON file after confirmation", async () => {

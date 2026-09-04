@@ -569,7 +569,16 @@ fn shell_invocation(command: &Command) -> Invocation {
 /// everything else is quoted so spaces and metacharacters still reach the child
 /// unchanged.
 fn compose_shell_script(command: &Command) -> String {
-    let mut script = command.program.clone();
+    // With arguments the program is a single token the form split out of the
+    // line, so a path such as `C:\Program Files\node\node.exe` needs the same
+    // quoting as any other token. Without arguments the program *is* the whole
+    // line that was typed, and quoting it would hand the shell one long name.
+    let split_risk = !command.args.is_empty() && command.program.chars().any(char::is_whitespace);
+    let mut script = if split_risk {
+        quote_shell_argument(&command.program)
+    } else {
+        command.program.clone()
+    };
     for argument in &command.args {
         script.push(' ');
         if is_shell_operator(argument) {
@@ -1104,6 +1113,24 @@ mod shell_script_tests {
                 quote_shell_argument("dev:sit"),
             )
         );
+    }
+
+    #[test]
+    fn compose_quotes_a_program_path_that_would_otherwise_split() {
+        let script = compose_shell_script(&command("C:\\Program Files\\node\\node.exe", &["-v"]));
+        assert_eq!(
+            script,
+            format!(
+                "{} {}",
+                quote_shell_argument("C:\\Program Files\\node\\node.exe"),
+                quote_shell_argument("-v"),
+            )
+        );
+
+        // Without arguments the program is the whole typed line; quoting it
+        // would look for a command named after the entire script.
+        let whole_line = compose_shell_script(&command("npm install && npm run dev", &[]));
+        assert_eq!(whole_line, "npm install && npm run dev");
     }
 
     #[test]

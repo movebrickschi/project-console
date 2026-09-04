@@ -42,9 +42,10 @@ use crate::session::{self, ClientSession, OUTBOUND_CAPACITY, Outbound};
 use crate::shell::ShellSessionManager;
 use crate::ssh::{HostSecretStore, SftpSessionManager, SshSessionManager};
 use crate::{
-    AppPaths, CommandRepository, DaemonError, DaemonResult, HostRepository, ProjectRepository,
-    RunRepository, SettingsRepository, SshKnownHostRepository, Storage, TerminalHistoryRepository,
-    framing, transport,
+    AppPaths, CommandRepository, DaemonError, DaemonResult, HostRepository,
+    NotifyChannelRepository, ProcessWatchRepository, ProjectRepository, RunRepository,
+    SettingsRepository, SshKnownHostRepository, Storage, TerminalHistoryRepository, framing,
+    transport,
 };
 
 const RUNTIME_SCHEMA_VERSION: u32 = 1;
@@ -54,6 +55,8 @@ const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(2);
 const CONNECTION_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECTION_ABORT_TIMEOUT: Duration = Duration::from_secs(2);
 const SESSION_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a closing connection waits for requests it already accepted.
+const IN_FLIGHT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_RECONCILE_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct ServerState {
@@ -68,6 +71,7 @@ struct ServerState {
     shell: ShellSessionManager,
     sftp: SftpSessionManager,
     settings: SettingsRepository,
+    channels: NotifyChannelRepository,
     events: DomainEventBus,
     base_info: DaemonInfo,
     started: Instant,
@@ -158,13 +162,22 @@ impl RunningDaemon {
         let host_repository = HostRepository::new(storage.clone());
         let known_host_repository = SshKnownHostRepository::new(storage.clone());
         let secrets = HostSecretStore::new();
-        let hosts = HostService::new(host_repository.clone(), secrets.clone(), mutations.clone());
+        let hosts = HostService::new(
+            host_repository.clone(),
+            known_host_repository.clone(),
+            secrets.clone(),
+            mutations.clone(),
+        );
         let history_repository = TerminalHistoryRepository::new(storage.clone());
+        let watch_repository = ProcessWatchRepository::new(storage.clone());
+        let channel_repository = NotifyChannelRepository::new(storage.clone());
         let ssh = SshSessionManager::new(
             host_repository.clone(),
             known_host_repository.clone(),
             secrets.clone(),
             history_repository,
+            channel_repository.clone(),
+            watch_repository,
             events.clone(),
         );
         let shell = ShellSessionManager::new(events.clone());
@@ -213,6 +226,9 @@ impl RunningDaemon {
                 return Err(error);
             }
         };
+        // Detached on purpose, and only now that clients can discover the
+        // daemon; see `spawn_autostarts`.
+        drop(runs.spawn_autostarts());
 
         // Claimed only once startup can no longer fail, so a marker left open
         // always means the process died rather than declined to start.
@@ -231,6 +247,7 @@ impl RunningDaemon {
             shell,
             sftp,
             settings: settings_repository,
+            channels: channel_repository,
             events: event_bus,
             base_info: DaemonInfo {
                 daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -553,6 +570,9 @@ where
     R: tokio::io::AsyncBufRead + Unpin,
 {
     let mut authenticated = false;
+    // Requests that may wait on a remote host run here, off the read loop, so
+    // a slow `ssh.processInspect` never holds up the keystrokes behind it.
+    let mut in_flight = JoinSet::new();
 
     loop {
         let frame_result = tokio::select! {
@@ -596,7 +616,33 @@ where
             Err(error) => return Err(error),
         };
 
-        let dispatch = dispatch_frame(&frame, &mut authenticated, client, state).await;
+        let request = match parse_frame(&frame) {
+            Ok(request) => request,
+            Err(dispatch) => {
+                if outbound
+                    .send(Outbound::Response(Box::new(dispatch.response)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        if authenticated && !runs_inline(request.method) {
+            let state = Arc::clone(state);
+            let outbound = outbound.clone();
+            in_flight.spawn(async move {
+                let dispatch = dispatch_service(request, &state).await;
+                let _ = outbound
+                    .send(Outbound::Response(Box::new(dispatch.response)))
+                    .await;
+            });
+            continue;
+        }
+
+        let dispatch = dispatch_request(request, &mut authenticated, client, state).await;
         if outbound
             .send(Outbound::Response(Box::new(dispatch.response)))
             .await
@@ -618,7 +664,43 @@ where
         }
     }
 
+    // Requests already accepted still get to finish (and answer, if the
+    // client is still there); a bounded wait keeps teardown from hanging.
+    if !in_flight.is_empty()
+        && timeout(IN_FLIGHT_DRAIN_TIMEOUT, async {
+            while in_flight.join_next().await.is_some() {}
+        })
+        .await
+        .is_err()
+    {
+        debug!("aborting requests that outlived their connection");
+        in_flight.abort_all();
+    }
+
     Ok(())
+}
+
+/// Whether `method` is answered on the connection task itself, in arrival
+/// order, rather than as its own task.
+///
+/// Terminal input must not be reordered; `system.hello` gates everything
+/// after it; the events methods mutate this client's subscription registry.
+/// Everything else may wait on a remote host for seconds and answers whenever
+/// it is done — the client matches responses by id, not by position.
+fn runs_inline(method: RpcMethod) -> bool {
+    matches!(
+        method,
+        RpcMethod::SystemHello
+            | RpcMethod::SystemPing
+            | RpcMethod::SystemInfo
+            | RpcMethod::SystemShutdown
+            | RpcMethod::EventsSubscribe
+            | RpcMethod::EventsUnsubscribe
+            | RpcMethod::SshWrite
+            | RpcMethod::SshResize
+            | RpcMethod::ShellWrite
+            | RpcMethod::ShellResize
+    )
 }
 
 struct Dispatch {
@@ -627,53 +709,71 @@ struct Dispatch {
     shutdown: bool,
 }
 
-async fn dispatch_frame(
-    frame: &[u8],
-    authenticated: &mut bool,
-    client: &ClientSession,
-    state: &ServerState,
-) -> Dispatch {
+/// A frame that decoded into a well-formed request for a known method.
+struct ParsedRequest {
+    id: RequestId,
+    method: RpcMethod,
+    params: Value,
+}
+
+fn parse_frame(frame: &[u8]) -> Result<ParsedRequest, Box<Dispatch>> {
     let value: Value = match serde_json::from_slice(frame) {
         Ok(value) => value,
         Err(error) => {
-            return failure(
+            return Err(Box::new(failure(
                 None,
                 RpcError::new(ErrorCode::ParseError, "invalid JSON")
                     .with_data(json!({ "reason": error.to_string() })),
-            );
+            )));
         }
     };
 
     let request: JsonRpcRequest<Value> = match serde_json::from_value(value) {
         Ok(request) => request,
         Err(error) => {
-            return failure(
+            return Err(Box::new(failure(
                 None,
                 RpcError::new(ErrorCode::InvalidRequest, "invalid JSON-RPC request")
                     .with_data(json!({ "reason": error.to_string() })),
-            );
+            )));
         }
     };
 
     let id = request.id;
     if request.jsonrpc != console_proto::JSON_RPC_VERSION {
-        return failure(
+        return Err(Box::new(failure(
             Some(id),
             RpcError::new(ErrorCode::InvalidRequest, "unsupported JSON-RPC version"),
-        );
+        )));
     }
 
     let method = match request.method.parse::<RpcMethod>() {
         Ok(method) => method,
         Err(_) => {
-            return failure(
+            return Err(Box::new(failure(
                 Some(id),
                 RpcError::new(ErrorCode::MethodNotFound, "unknown RPC method"),
-            );
+            )));
         }
     };
 
-    if !*authenticated && method != RpcMethod::SystemHello {
+    Ok(ParsedRequest {
+        id,
+        method,
+        params: request.params,
+    })
+}
+
+/// Handles the session-level methods that need the connection's own state,
+/// and hands everything else to [`dispatch_service`].
+async fn dispatch_request(
+    request: ParsedRequest,
+    authenticated: &mut bool,
+    client: &ClientSession,
+    state: &ServerState,
+) -> Dispatch {
+    let id = request.id.clone();
+    if !*authenticated && request.method != RpcMethod::SystemHello {
         return failure(
             Some(id),
             RpcError::new(
@@ -683,7 +783,7 @@ async fn dispatch_frame(
         );
     }
 
-    match method {
+    match request.method {
         RpcMethod::SystemHello => {
             if *authenticated {
                 return failure(
@@ -721,88 +821,12 @@ async fn dispatch_frame(
                     protocol_version: PROTOCOL_VERSION,
                     daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
                     session_id: SessionId::new(Uuid::new_v4().to_string()),
-                    capabilities: [
-                        RpcMethod::SystemHello,
-                        RpcMethod::SystemPing,
-                        RpcMethod::SystemInfo,
-                        RpcMethod::SystemShutdown,
-                        RpcMethod::ProjectsList,
-                        RpcMethod::ProjectsGet,
-                        RpcMethod::ProjectsCreate,
-                        RpcMethod::ProjectsUpdate,
-                        RpcMethod::ProjectsArchive,
-                        RpcMethod::ProjectsRestore,
-                        RpcMethod::ProjectsSetPinned,
-                        RpcMethod::ProjectsDelete,
-                        RpcMethod::CommandsList,
-                        RpcMethod::CommandsGet,
-                        RpcMethod::CommandsCreate,
-                        RpcMethod::CommandsUpdate,
-                        RpcMethod::CommandsDelete,
-                        RpcMethod::CommandsReorder,
-                        RpcMethod::CommandsDetect,
-                        RpcMethod::RunsList,
-                        RpcMethod::RunsGet,
-                        RpcMethod::RunsStart,
-                        RpcMethod::RunsStop,
-                        RpcMethod::RunsRestart,
-                        RpcMethod::LogsTail,
-                        RpcMethod::HostsList,
-                        RpcMethod::HostsCreate,
-                        RpcMethod::HostsUpdate,
-                        RpcMethod::HostsDelete,
-                        RpcMethod::SshOpen,
-                        RpcMethod::SshWrite,
-                        RpcMethod::SshResize,
-                        RpcMethod::SshClose,
-                        RpcMethod::SshList,
-                        RpcMethod::SshAttach,
-                        RpcMethod::ShellOpen,
-                        RpcMethod::ShellWrite,
-                        RpcMethod::ShellResize,
-                        RpcMethod::ShellClose,
-                        RpcMethod::ShellList,
-                        RpcMethod::ShellAttach,
-                        RpcMethod::ShellRename,
-                        RpcMethod::SftpOpen,
-                        RpcMethod::SftpSessions,
-                        RpcMethod::SftpList,
-                        RpcMethod::SftpRealpath,
-                        RpcMethod::SftpRead,
-                        RpcMethod::SftpWrite,
-                        RpcMethod::SftpUpload,
-                        RpcMethod::SftpDownload,
-                        RpcMethod::SftpDelete,
-                        RpcMethod::SftpClose,
-                        RpcMethod::EventsSubscribe,
-                        RpcMethod::EventsUnsubscribe,
-                        RpcMethod::SettingsGet,
-                        RpcMethod::SettingsUpdate,
-                    ]
-                    .map(|method| method.as_str().to_owned())
-                    .to_vec(),
-                },
-            )
-        }
-        RpcMethod::SystemPing => {
-            if let Err(dispatch) = parse_params::<EmptyParams>(request.params, &id) {
-                return *dispatch;
-            }
-            success(
-                id,
-                PingResult {
-                    server_time: utc_now(),
-                },
-            )
-        }
-        RpcMethod::SystemInfo => {
-            if let Err(dispatch) = parse_params::<EmptyParams>(request.params, &id) {
-                return *dispatch;
-            }
-            success(
-                id,
-                SystemInfoResult {
-                    info: state.daemon_info(),
+                    // Every method the daemon dispatches; `dispatch_service`
+                    // matches exhaustively, so the list cannot drift from it.
+                    capabilities: RpcMethod::ALL
+                        .iter()
+                        .map(|method| method.as_str().to_owned())
+                        .collect(),
                 },
             )
         }
@@ -818,6 +842,61 @@ async fn dispatch_frame(
             dispatch.shutdown = true;
             dispatch
         }
+        method @ (RpcMethod::EventsSubscribe | RpcMethod::EventsUnsubscribe) => {
+            match rpc::events::dispatch(method, request.params, client, &state.health()) {
+                Ok(dispatch) => {
+                    let mut response = success(id, dispatch.result);
+                    response.follow_up = dispatch.follow_up;
+                    response
+                }
+                Err(error) => failure(Some(id), error),
+            }
+        }
+        _ => dispatch_service(request, state).await,
+    }
+}
+
+/// Answers a request that only needs shared daemon state. Runs either on the
+/// connection task or, for methods that may block on a remote host, on its own.
+async fn dispatch_service(request: ParsedRequest, state: &ServerState) -> Dispatch {
+    let ParsedRequest { id, method, params } = request;
+    match method {
+        RpcMethod::SystemHello | RpcMethod::SystemShutdown => failure(
+            Some(id),
+            RpcError::new(
+                ErrorCode::InternalError,
+                "session method reached the service layer",
+            ),
+        ),
+        RpcMethod::EventsSubscribe | RpcMethod::EventsUnsubscribe => failure(
+            Some(id),
+            RpcError::new(
+                ErrorCode::InternalError,
+                "events method reached the service layer",
+            ),
+        ),
+        RpcMethod::SystemPing => {
+            if let Err(dispatch) = parse_params::<EmptyParams>(params, &id) {
+                return *dispatch;
+            }
+            success(
+                id,
+                PingResult {
+                    server_time: utc_now(),
+                },
+            )
+        }
+        RpcMethod::SystemInfo => {
+            if let Err(dispatch) = parse_params::<EmptyParams>(params, &id) {
+                return *dispatch;
+            }
+            success(
+                id,
+                SystemInfoResult {
+                    info: state.daemon_info(),
+                },
+            )
+        }
         method @ (RpcMethod::ProjectsList
         | RpcMethod::ProjectsGet
         | RpcMethod::ProjectsCreate
@@ -826,7 +905,7 @@ async fn dispatch_frame(
         | RpcMethod::ProjectsRestore
         | RpcMethod::ProjectsSetPinned
         | RpcMethod::ProjectsDelete) => {
-            match rpc::projects::dispatch(method, request.params, &state.projects).await {
+            match rpc::projects::dispatch(method, params, &state.projects).await {
                 Ok(result) => success(id, result),
                 Err(error) => failure(Some(id), error),
             }
@@ -838,9 +917,7 @@ async fn dispatch_frame(
         | RpcMethod::CommandsDelete
         | RpcMethod::CommandsReorder
         | RpcMethod::CommandsDetect) => {
-            match rpc::commands::dispatch(method, request.params, &state.commands, &state.logs)
-                .await
-            {
+            match rpc::commands::dispatch(method, params, &state.commands, &state.logs).await {
                 Ok(result) => success(id, result),
                 Err(error) => failure(Some(id), error),
             }
@@ -849,14 +926,12 @@ async fn dispatch_frame(
         | RpcMethod::RunsGet
         | RpcMethod::RunsStart
         | RpcMethod::RunsStop
-        | RpcMethod::RunsRestart) => {
-            match rpc::runs::dispatch(method, request.params, &state.runs).await {
-                Ok(result) => success(id, result),
-                Err(error) => failure(Some(id), error),
-            }
-        }
+        | RpcMethod::RunsRestart) => match rpc::runs::dispatch(method, params, &state.runs).await {
+            Ok(result) => success(id, result),
+            Err(error) => failure(Some(id), error),
+        },
         RpcMethod::LogsTail => {
-            match rpc::logs::dispatch(method, request.params, &state.runs, &state.logs).await {
+            match rpc::logs::dispatch(method, params, &state.runs, &state.logs).await {
                 Ok(result) => success(id, result),
                 Err(error) => failure(Some(id), error),
             }
@@ -864,8 +939,10 @@ async fn dispatch_frame(
         method @ (RpcMethod::HostsList
         | RpcMethod::HostsCreate
         | RpcMethod::HostsUpdate
-        | RpcMethod::HostsDelete) => {
-            match rpc::hosts::dispatch(method, request.params, &state.hosts).await {
+        | RpcMethod::HostsDelete
+        | RpcMethod::HostsForgetKey) => {
+            match rpc::hosts::dispatch(method, params, &state.hosts, &state.ssh, &state.sftp).await
+            {
                 Ok(result) => success(id, result),
                 Err(error) => failure(Some(id), error),
             }
@@ -880,12 +957,40 @@ async fn dispatch_frame(
         | RpcMethod::SshProcesses
         | RpcMethod::SshConnections
         | RpcMethod::SshKillProcess
+        | RpcMethod::SshProcessInspect
+        | RpcMethod::SshProcessRestart
+        | RpcMethod::SshContainerInspect
+        | RpcMethod::SshContainerRestart
+        | RpcMethod::SshProcessStop
+        | RpcMethod::SshProcessReload
+        | RpcMethod::SshContainerStop
+        | RpcMethod::SshTailLog
         | RpcMethod::SshListPaths
         | RpcMethod::SshHistoryList
         | RpcMethod::SshHistoryRecord
-        | RpcMethod::SshHistoryClear) => {
-            match rpc::ssh::dispatch(method, request.params, &state.ssh).await {
+        | RpcMethod::SshHistoryClear
+        | RpcMethod::SshWatchProcess
+        | RpcMethod::SshUnwatchProcess
+        | RpcMethod::SshListProcessWatches) => {
+            match rpc::ssh::dispatch(method, params, &state.ssh).await {
                 Ok(result) => success(id, result),
+                Err(error) => failure(Some(id), error),
+            }
+        }
+        method @ (RpcMethod::NotifyListChannels
+        | RpcMethod::NotifyCreateChannel
+        | RpcMethod::NotifyUpdateChannel
+        | RpcMethod::NotifyDeleteChannel) => {
+            match rpc::notify::dispatch(method, params, &state.channels).await {
+                Ok(result) => {
+                    // Watches on connected hosts carry the old webhook until
+                    // their conf is rewritten; do that now rather than at the
+                    // next connect.
+                    if method == RpcMethod::NotifyUpdateChannel {
+                        state.ssh.resync_watches_on_live_hosts();
+                    }
+                    success(id, result)
+                }
                 Err(error) => failure(Some(id), error),
             }
         }
@@ -896,7 +1001,7 @@ async fn dispatch_frame(
         | RpcMethod::ShellList
         | RpcMethod::ShellAttach
         | RpcMethod::ShellRename) => {
-            match rpc::shell::dispatch(method, request.params, &state.shell).await {
+            match rpc::shell::dispatch(method, params, &state.shell).await {
                 Ok(result) => success(id, result),
                 Err(error) => failure(Some(id), error),
             }
@@ -912,33 +1017,15 @@ async fn dispatch_frame(
         | RpcMethod::SftpPackUpload
         | RpcMethod::SftpPackDownload
         | RpcMethod::SftpDelete
-        | RpcMethod::SftpClose) => {
-            match rpc::sftp::dispatch(method, request.params, &state.sftp).await {
-                Ok(result) => success(id, result),
-                Err(error) => failure(Some(id), error),
-            }
-        }
-        method @ (RpcMethod::EventsSubscribe | RpcMethod::EventsUnsubscribe) => {
-            match rpc::events::dispatch(method, request.params, client, &state.health()) {
-                Ok(dispatch) => {
-                    let mut response = success(id, dispatch.result);
-                    response.follow_up = dispatch.follow_up;
-                    response
-                }
-                Err(error) => failure(Some(id), error),
-            }
-        }
+        | RpcMethod::SftpClose) => match rpc::sftp::dispatch(method, params, &state.sftp).await {
+            Ok(result) => success(id, result),
+            Err(error) => failure(Some(id), error),
+        },
         // Every protocol method is handled above; adding one to `RpcMethod`
         // intentionally breaks this match until the daemon implements it.
         method @ (RpcMethod::SettingsGet | RpcMethod::SettingsUpdate) => {
-            match rpc::settings::dispatch(
-                method,
-                request.params,
-                &state.settings,
-                &state.logs,
-                &state.runs,
-            )
-            .await
+            match rpc::settings::dispatch(method, params, &state.settings, &state.logs, &state.runs)
+                .await
             {
                 Ok(result) => success(id, result),
                 Err(error) => failure(Some(id), error),

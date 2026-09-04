@@ -15,9 +15,11 @@ import type {
   ConnectionStatus,
   CreateCommandParams,
   CreateHostParams,
+  CreateNotifyChannelParams,
   CreateProjectParams,
   DeleteCommandParams,
   DeleteHostParams,
+  DeleteNotifyChannelParams,
   DeleteProjectParams,
   DeleteResult,
   DeleteSftpEntryParams,
@@ -25,8 +27,14 @@ import type {
   DetectCommandsParams,
   DetectCommandsResult,
   DownloadSftpFileParams,
+  ForgetHostKeyParams,
+  ForgetHostKeyResult,
   GetHostMonitorParams,
   HostMonitorResult,
+  HostContainerDetailsResult,
+  HostProcessDetailsResult,
+  InspectHostContainerParams,
+  InspectHostProcessParams,
   GetProjectParams,
   GetRunParams,
   HostResult,
@@ -39,8 +47,11 @@ import type {
   ListHostPathsResult,
   ListHostProcessesParams,
   ListHostProcessesResult,
+  ListProcessWatchesParams,
+  ListProcessWatchesResult,
   ListHostsParams,
   ListHostsResult,
+  ListNotifyChannelsResult,
   ListProjectsParams,
   ListProjectsResult,
   ListRunsParams,
@@ -52,11 +63,13 @@ import type {
   ListSshSessionsResult,
   ListTerminalHistoryParams,
   ListTerminalHistoryResult,
+  NotifyChannelResult,
   OpenSftpSessionParams,
   OpenShellSessionParams,
   OpenSshSessionParams,
   PackDownloadSftpParams,
   PackUploadSftpParams,
+  ProcessWatchResult,
   ProjectResult,
   ReadSftpFileParams,
   ReadSftpFileResult,
@@ -81,16 +94,22 @@ import type {
   SubscribeParams,
   SubscribeResult,
   SystemInfoResult,
+  TailHostLogParams,
+  TailHostLogResult,
   TailLogsParams,
   TailLogsResult,
   TerminalHistoryResult,
+  UnwatchHostProcessParams,
   UnsubscribeParams,
+  WatchHostProcessParams,
   UpdateCommandParams,
   UpdateHostParams,
+  UpdateNotifyChannelParams,
   UpdateProjectParams,
   UpdateSettingsParams,
   UploadSftpFileParams,
   WriteSftpFileParams,
+  WriteSftpFileResult,
   WriteShellSessionParams,
   WriteSshSessionParams,
 } from "./generated";
@@ -257,6 +276,8 @@ export const api = {
   createHost: (params: CreateHostParams) => rpc<HostResult>("hosts.create", params),
   updateHost: (params: UpdateHostParams) => rpc<HostResult>("hosts.update", params),
   deleteHost: (params: DeleteHostParams) => rpc<DeleteResult>("hosts.delete", params),
+  forgetHostKey: (params: ForgetHostKeyParams) =>
+    rpc<ForgetHostKeyResult>("hosts.forgetKey", params),
 
   openSshSession: (params: OpenSshSessionParams) => rpc<SshSessionResult>("ssh.open", params),
   writeSshSession: (params: WriteSshSessionParams) => rpc<AckResult>("ssh.write", params),
@@ -271,6 +292,20 @@ export const api = {
   listHostConnections: (params: ListHostConnectionsParams) =>
     rpc<ListHostConnectionsResult>("ssh.connections", params),
   killHostProcess: (params: KillHostProcessParams) => rpc<AckResult>("ssh.killProcess", params),
+  inspectHostProcess: (params: InspectHostProcessParams) =>
+    rpc<HostProcessDetailsResult>("ssh.processInspect", params),
+  restartHostProcess: (params: InspectHostProcessParams) =>
+    rpc<AckResult>("ssh.processRestart", params),
+  inspectHostContainer: (params: InspectHostContainerParams) =>
+    rpc<HostContainerDetailsResult>("ssh.containerInspect", params),
+  restartHostContainer: (params: InspectHostContainerParams) =>
+    rpc<AckResult>("ssh.containerRestart", params),
+  stopHostProcess: (params: InspectHostProcessParams) => rpc<AckResult>("ssh.processStop", params),
+  reloadHostProcess: (params: InspectHostProcessParams) =>
+    rpc<AckResult>("ssh.processReload", params),
+  stopHostContainer: (params: InspectHostContainerParams) =>
+    rpc<AckResult>("ssh.containerStop", params),
+  tailHostLog: (params: TailHostLogParams) => rpc<TailHostLogResult>("ssh.tailLog", params),
   listHostPaths: (params: ListHostPathsParams) => rpc<ListHostPathsResult>("ssh.listPaths", params),
   listTerminalHistory: (params: ListTerminalHistoryParams) =>
     rpc<ListTerminalHistoryResult>("ssh.historyList", params),
@@ -278,6 +313,20 @@ export const api = {
     rpc<TerminalHistoryResult>("ssh.historyRecord", params),
   clearTerminalHistory: (params: ClearTerminalHistoryParams) =>
     rpc<AckResult>("ssh.historyClear", params),
+  watchHostProcess: (params: WatchHostProcessParams) =>
+    rpc<ProcessWatchResult>("ssh.watchProcess", params),
+  unwatchHostProcess: (params: UnwatchHostProcessParams) =>
+    rpc<AckResult>("ssh.unwatchProcess", params),
+  listProcessWatches: (params: ListProcessWatchesParams) =>
+    rpc<ListProcessWatchesResult>("ssh.listProcessWatches", params),
+
+  listNotifyChannels: () => rpc<ListNotifyChannelsResult>("notify.listChannels"),
+  createNotifyChannel: (params: CreateNotifyChannelParams) =>
+    rpc<NotifyChannelResult>("notify.createChannel", params),
+  updateNotifyChannel: (params: UpdateNotifyChannelParams) =>
+    rpc<NotifyChannelResult>("notify.updateChannel", params),
+  deleteNotifyChannel: (params: DeleteNotifyChannelParams) =>
+    rpc<DeleteResult>("notify.deleteChannel", params),
 
   openShellSession: (params: OpenShellSessionParams) =>
     rpc<ShellSessionResult>("shell.open", params),
@@ -296,7 +345,7 @@ export const api = {
     rpc<ListSftpDirectoryResult>("sftp.list", params),
   realpathSftp: (params: RealpathSftpParams) => rpc<RealpathSftpResult>("sftp.realpath", params),
   readSftpFile: (params: ReadSftpFileParams) => rpc<ReadSftpFileResult>("sftp.read", params),
-  writeSftpFile: (params: WriteSftpFileParams) => rpc<AckResult>("sftp.write", params),
+  writeSftpFile: (params: WriteSftpFileParams) => rpc<WriteSftpFileResult>("sftp.write", params),
   uploadSftpFile: (params: UploadSftpFileParams) => rpc<SftpTransferResult>("sftp.upload", params),
   downloadSftpFile: (params: DownloadSftpFileParams) =>
     rpc<SftpTransferResult>("sftp.download", params),

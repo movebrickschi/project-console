@@ -43,6 +43,17 @@ export function toDaemonError(error: unknown): DaemonError {
   return { code: ErrorCode.InternalError, message: UNKNOWN_MESSAGE };
 }
 
+/** User-facing text: prefer `data.reason` when the daemon stashed the remote detail. */
+export function daemonErrorMessage(error: DaemonError): string {
+  if (error.data !== null && typeof error.data === "object") {
+    const reason = readString(error.data as Record<string, unknown>, "reason");
+    if (reason !== undefined) {
+      return reason;
+    }
+  }
+  return error.message;
+}
+
 /** True when the daemon refused because of a state conflict. */
 export function isConflict(error: DaemonError): boolean {
   return error.code === ErrorCode.Conflict;

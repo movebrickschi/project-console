@@ -7,6 +7,7 @@ use console_proto::{
     OpenSftpSessionParams, PackDownloadSftpParams, PackUploadSftpParams, ReadSftpFileParams,
     ReadSftpFileResult, RealpathSftpParams, RealpathSftpResult, RpcError, RpcMethod,
     SftpSessionResult, SftpTransferResult, UploadSftpFileParams, WriteSftpFileParams,
+    WriteSftpFileResult,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -64,11 +65,16 @@ pub(crate) async fn dispatch(
                 RpcError::new(ErrorCode::Validation, "file content is not valid base64")
                     .with_data(json!({ "field": "contentBase64", "reason": error.to_string() }))
             })?;
-            manager
-                .write_file(&params.session_id, &params.path, &bytes)
+            let (size, modified_at) = manager
+                .write_file(
+                    &params.session_id,
+                    &params.path,
+                    &bytes,
+                    params.expected_modified_at.as_ref(),
+                )
                 .await
                 .map_err(map_error)?;
-            serialize(AckResult { accepted: true })
+            serialize(WriteSftpFileResult { size, modified_at })
         }
         RpcMethod::SftpUpload => {
             let params: UploadSftpFileParams = parse(params)?;
@@ -198,6 +204,11 @@ fn map_error(error: SftpError) -> RpcError {
             "the file exceeds the in-app edit limit; download it instead",
         )
         .with_data(json!({ "size": size, "limit": limit })),
+        SftpError::Conflict { modified_at } => RpcError::new(
+            ErrorCode::Conflict,
+            "the file changed on the host since it was opened; it was not overwritten",
+        )
+        .with_data(json!({ "modifiedAt": modified_at })),
         SftpError::Storage(_) => {
             RpcError::new(ErrorCode::StorageFailure, "SFTP storage operation failed")
         }

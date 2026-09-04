@@ -605,6 +605,8 @@ export function planHostImport(drafts: HostSessionDraft[], existing: readonly Ho
       group: draft.group,
       tags: [...draft.tags],
       secret: draft.secret,
+      // No session-manager export carries one; the operator adds it by hand.
+      sudoSecret: null,
     });
   }
 

@@ -6,4 +6,10 @@ export type CreateHostParams = { name: string, address: string, port: number, us
  * Password or key passphrase, stored in the OS credential store and
  * never readable back through the protocol.
  */
-secret: string | null, };
+secret: string | null, 
+/**
+ * The login user's sudo password, kept the same way. Optional: hosts
+ * where the login user is root or already holds the needed rights have
+ * no use for it.
+ */
+sudoSecret: string | null, };

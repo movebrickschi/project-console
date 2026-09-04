@@ -11,7 +11,7 @@ import {
   type RpcHandlers,
 } from "../test/harness";
 import { bytesToBase64 } from "../utils/base64";
-import { useSftpStore } from "../stores/sftp";
+import { AUTO_SAVE_DELAY_MS, useSftpStore } from "../stores/sftp";
 import { useUiStore } from "../stores/ui";
 import FileManagerView from "./FileManagerView.vue";
 
@@ -200,7 +200,7 @@ describe("FileManagerView", () => {
     });
     await args?.setValue("443 ssl");
     await args?.trigger("change");
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS);
     await flushPromises();
 
     expect(writes).toHaveLength(1);
@@ -239,7 +239,7 @@ describe("FileManagerView", () => {
     expect(wrapper.get(".editor-name").text()).toBe("run.sh");
     expect(wrapper.find(".cm-editor").exists()).toBe(true);
     useSftpStore().updateEditorContent("#!/bin/sh\necho hello\n");
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS);
     await flushPromises();
 
     expect(writes).toHaveLength(1);
@@ -269,7 +269,7 @@ describe("FileManagerView", () => {
     });
     await port?.setValue("443");
     await port?.trigger("change");
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS);
     await flushPromises();
 
     expect(writes).toHaveLength(1);
@@ -298,7 +298,7 @@ describe("FileManagerView", () => {
     });
     await port?.setValue("443");
     await port?.trigger("change");
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS);
     await flushPromises();
 
     expect(writes).toHaveLength(1);

@@ -23,8 +23,36 @@ use super::collector::{
 use super::connect::TrustOnFirstUse;
 use super::exec::exec_command;
 
-const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+/// Every sample runs a full `ps`/`df` pass on the host over a fresh exec
+/// channel, so this is deliberately not "as fast as possible".
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
+/// The shortest pause between two samples even when one ran long, so a slow
+/// host is never hammered back to back.
+const MIN_PAUSE: Duration = Duration::from_millis(500);
+/// How often to check for a returning GUI while nobody is listening.
+const IDLE_POLL: Duration = Duration::from_secs(2);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Which collector script the host answered last time. Probing the wrong one
+/// first costs a full remote shell start-up per sample (a PowerShell launch on
+/// Windows, a failed `sh` on Linux), so the answer is remembered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Collector {
+    Posix,
+    Windows,
+}
+
+impl Collector {
+    fn invocation(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Posix => ("sh -s", POSIX_COLLECTOR),
+            Self::Windows => (
+                "powershell -NoProfile -NonInteractive -Command -",
+                WINDOWS_COLLECTOR,
+            ),
+        }
+    }
+}
 
 struct RateState {
     cpu: Option<CpuCounters>,
@@ -32,6 +60,7 @@ struct RateState {
     nics: HashMap<String, (u64, u64)>,
     disks: HashMap<String, (u64, u64)>,
     at: Instant,
+    collector: Option<Collector>,
 }
 
 pub(crate) async fn run_monitor(
@@ -46,19 +75,31 @@ pub(crate) async fn run_monitor(
         nics: HashMap::new(),
         disks: HashMap::new(),
         at: Instant::now(),
+        collector: None,
     };
     loop {
         let snapshot_info = lock(&info).clone();
         if snapshot_info.state != SshSessionState::Connected {
             break;
         }
+        // With no GUI connected nobody can see the numbers; the session stays
+        // up for its terminal, but the host is left alone until one returns.
+        if !events.has_subscribers() {
+            sleep(IDLE_POLL).await;
+            continue;
+        }
         let started = Instant::now();
         let snapshot = collect_once(handle.as_ref(), &snapshot_info, &mut rates).await;
         lock(&snapshots).insert(snapshot.session_id.clone(), snapshot.clone());
-        events.publish(DomainEvent::SshMonitorUpdated { snapshot });
-        if let Some(remaining) = SAMPLE_INTERVAL.checked_sub(started.elapsed()) {
-            sleep(remaining).await;
-        }
+        events.publish(DomainEvent::SshMonitorUpdated {
+            snapshot: Box::new(snapshot),
+        });
+        sleep(
+            SAMPLE_INTERVAL
+                .saturating_sub(started.elapsed())
+                .max(MIN_PAUSE),
+        )
+        .await;
     }
 }
 
@@ -68,25 +109,7 @@ async fn collect_once(
     rates: &mut RateState,
 ) -> HostMonitorSnapshot {
     let started = Instant::now();
-    let text = match exec_command(
-        handle,
-        "sh -s",
-        Some(POSIX_COLLECTOR.as_bytes()),
-        EXEC_TIMEOUT,
-    )
-    .await
-    {
-        Ok(output) if output.stdout_text().contains("PCM1") => output.stdout_text(),
-        _ => exec_command(
-            handle,
-            "powershell -NoProfile -NonInteractive -Command -",
-            Some(WINDOWS_COLLECTOR.as_bytes()),
-            EXEC_TIMEOUT,
-        )
-        .await
-        .map(|output| output.stdout_text())
-        .unwrap_or_default(),
-    };
+    let text = collect_text(handle, &mut rates.collector).await;
     let sample_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
     let raw = if text.is_empty() {
         RawSample {
@@ -97,6 +120,31 @@ async fn collect_once(
         parse_pcm1(&text)
     };
     compose_snapshot(info.id.clone(), info.host_id.clone(), sample_ms, raw, rates)
+}
+
+/// Runs the collector the host answered last time first, falling back to the
+/// other one (and remembering it) when that fails. Empty when neither works.
+async fn collect_text(
+    handle: &Handle<TrustOnFirstUse>,
+    preferred: &mut Option<Collector>,
+) -> String {
+    let order = match preferred {
+        Some(Collector::Windows) => [Collector::Windows, Collector::Posix],
+        _ => [Collector::Posix, Collector::Windows],
+    };
+    for candidate in order {
+        let (command, script) = candidate.invocation();
+        let Ok(output) = exec_command(handle, command, Some(script.as_bytes()), EXEC_TIMEOUT).await
+        else {
+            continue;
+        };
+        let text = output.stdout_text();
+        if text.contains("PCM1") {
+            *preferred = Some(candidate);
+            return text;
+        }
+    }
+    String::new()
 }
 
 fn compose_snapshot(
@@ -134,8 +182,7 @@ fn compose_snapshot(
     let disk_io: HashMap<String, (u64, u64)> = raw
         .disk_io
         .iter()
-        .cloned()
-        .map(|(name, read, write)| (normalize_device(&name), (read, write)))
+        .map(|(name, read, write)| (normalize_device(name), (*read, *write)))
         .collect();
     let disks = raw
         .disks

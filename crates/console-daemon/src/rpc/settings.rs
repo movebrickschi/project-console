@@ -132,6 +132,26 @@ fn validate(settings: Settings) -> Result<Settings, RpcError> {
     Ok(settings)
 }
 
+pub(crate) fn validate_dingtalk_webhook(url: &str) -> Result<(), String> {
+    if url.chars().count() > 2_048 {
+        return Err("must be at most 2048 characters".to_owned());
+    }
+    if url.contains(char::is_whitespace) {
+        return Err("must not contain whitespace".to_owned());
+    }
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| "must be an https DingTalk robot URL".to_owned())?;
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if !host.contains("dingtalk.com") {
+        return Err("must point at a DingTalk robot host".to_owned());
+    }
+    if !path.contains("robot/send") && !url.contains("robot/send") {
+        return Err("must be a DingTalk custom-robot send URL".to_owned());
+    }
+    Ok(())
+}
+
 fn validation(field: &'static str, message: String) -> RpcError {
     RpcError::new(ErrorCode::Validation, message).with_data(json!({ "field": field }))
 }
@@ -166,4 +186,27 @@ where
         RpcError::new(ErrorCode::InternalError, "failed to serialize RPC result")
             .with_data(json!({ "reason": error.to_string() }))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_dingtalk_webhook;
+
+    #[test]
+    fn accepts_a_standard_custom_robot_url() {
+        validate_dingtalk_webhook("https://oapi.dingtalk.com/robot/send?access_token=abc")
+            .expect("valid webhook");
+    }
+
+    #[test]
+    fn rejects_http_and_non_dingtalk_hosts() {
+        assert!(
+            validate_dingtalk_webhook("http://oapi.dingtalk.com/robot/send?access_token=a")
+                .is_err()
+        );
+        assert!(
+            validate_dingtalk_webhook("https://example.com/robot/send?access_token=a").is_err()
+        );
+        assert!(validate_dingtalk_webhook("https://oapi.dingtalk.com/other").is_err());
+    }
 }

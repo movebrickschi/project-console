@@ -3,12 +3,16 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use console_proto::{
     AckResult, AttachSshSessionParams, AttachSshSessionResult, ClearTerminalHistoryParams,
-    CloseSshSessionParams, EmptyParams, ErrorCode, GetHostMonitorParams, HostMonitorResult,
-    KillHostProcessParams, ListHostConnectionsParams, ListHostConnectionsResult,
-    ListHostPathsParams, ListHostPathsResult, ListHostProcessesParams, ListHostProcessesResult,
-    ListSshSessionsResult, ListTerminalHistoryParams, ListTerminalHistoryResult,
-    OpenSshSessionParams, RecordTerminalHistoryParams, ResizeSshSessionParams, RpcError, RpcMethod,
-    SshSessionResult, TerminalHistoryResult, WriteSshSessionParams,
+    CloseSshSessionParams, EmptyParams, ErrorCode, GetHostMonitorParams,
+    HostContainerDetailsResult, HostMonitorResult, HostProcessDetailsResult,
+    InspectHostContainerParams, InspectHostProcessParams, KillHostProcessParams,
+    ListHostConnectionsParams, ListHostConnectionsResult, ListHostPathsParams, ListHostPathsResult,
+    ListHostProcessesParams, ListHostProcessesResult, ListProcessWatchesParams,
+    ListProcessWatchesResult, ListSshSessionsResult, ListTerminalHistoryParams,
+    ListTerminalHistoryResult, OpenSshSessionParams, ProcessWatchResult,
+    RecordTerminalHistoryParams, ResizeSshSessionParams, RpcError, RpcMethod, SshSessionResult,
+    TailHostLogParams, TailHostLogResult, TerminalHistoryResult, UnwatchHostProcessParams,
+    WatchHostProcessParams, WriteSshSessionParams,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -93,11 +97,14 @@ pub(crate) async fn dispatch(
         }
         RpcMethod::SshProcesses => {
             let params: ListHostProcessesParams = parse(params)?;
-            let items = manager
+            let (items, runtime_notice) = manager
                 .processes(&params.session_id)
                 .await
                 .map_err(map_error)?;
-            serialize(ListHostProcessesResult { items })
+            serialize(ListHostProcessesResult {
+                items,
+                runtime_notice,
+            })
         }
         RpcMethod::SshConnections => {
             let params: ListHostConnectionsParams = parse(params)?;
@@ -118,6 +125,119 @@ pub(crate) async fn dispatch(
                 .await
                 .map_err(map_error)?;
             serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SshProcessInspect => {
+            let params: InspectHostProcessParams = parse(params)?;
+            if params.pid == 0 {
+                return Err(RpcError::new(ErrorCode::Validation, "pid must not be zero")
+                    .with_data(json!({ "field": "pid" })));
+            }
+            let details = manager
+                .inspect_process(&params.session_id, params.pid)
+                .await
+                .map_err(map_error)?;
+            serialize(HostProcessDetailsResult { details })
+        }
+        RpcMethod::SshProcessRestart => {
+            let params: InspectHostProcessParams = parse(params)?;
+            if params.pid == 0 {
+                return Err(RpcError::new(ErrorCode::Validation, "pid must not be zero")
+                    .with_data(json!({ "field": "pid" })));
+            }
+            manager
+                .restart_process(&params.session_id, params.pid)
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SshContainerInspect => {
+            let params: InspectHostContainerParams = parse(params)?;
+            if params.container_id.trim().is_empty() {
+                return Err(
+                    RpcError::new(ErrorCode::Validation, "container id must not be empty")
+                        .with_data(json!({ "field": "containerId" })),
+                );
+            }
+            let details = manager
+                .inspect_container(&params.session_id, &params.container_id)
+                .await
+                .map_err(map_error)?;
+            serialize(HostContainerDetailsResult { details })
+        }
+        RpcMethod::SshContainerRestart => {
+            let params: InspectHostContainerParams = parse(params)?;
+            if params.container_id.trim().is_empty() {
+                return Err(
+                    RpcError::new(ErrorCode::Validation, "container id must not be empty")
+                        .with_data(json!({ "field": "containerId" })),
+                );
+            }
+            manager
+                .restart_container(&params.session_id, &params.container_id)
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SshProcessStop => {
+            let params: InspectHostProcessParams = parse(params)?;
+            if params.pid == 0 {
+                return Err(RpcError::new(ErrorCode::Validation, "pid must not be zero")
+                    .with_data(json!({ "field": "pid" })));
+            }
+            manager
+                .stop_process(&params.session_id, params.pid)
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SshProcessReload => {
+            let params: InspectHostProcessParams = parse(params)?;
+            if params.pid == 0 {
+                return Err(RpcError::new(ErrorCode::Validation, "pid must not be zero")
+                    .with_data(json!({ "field": "pid" })));
+            }
+            manager
+                .reload_process(&params.session_id, params.pid)
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SshContainerStop => {
+            let params: InspectHostContainerParams = parse(params)?;
+            if params.container_id.trim().is_empty() {
+                return Err(
+                    RpcError::new(ErrorCode::Validation, "container id must not be empty")
+                        .with_data(json!({ "field": "containerId" })),
+                );
+            }
+            manager
+                .stop_container(&params.session_id, &params.container_id)
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SshTailLog => {
+            let params: TailHostLogParams = parse(params)?;
+            if params.target.trim().is_empty() {
+                return Err(
+                    RpcError::new(ErrorCode::Validation, "log target must not be empty")
+                        .with_data(json!({ "field": "target" })),
+                );
+            }
+            let text = manager
+                .tail_log(
+                    &params.session_id,
+                    params.source,
+                    &params.target,
+                    params.lines,
+                )
+                .await
+                .map_err(map_error)?;
+            serialize(TailHostLogResult {
+                text,
+                source: params.source,
+                target: params.target,
+            })
         }
         RpcMethod::SshListPaths => {
             let params: ListHostPathsParams = parse(params)?;
@@ -167,6 +287,34 @@ pub(crate) async fn dispatch(
                 .map_err(map_error)?;
             serialize(AckResult { accepted: true })
         }
+        RpcMethod::SshWatchProcess => {
+            let params: WatchHostProcessParams = parse(params)?;
+            if params.pid == 0 {
+                return Err(RpcError::new(ErrorCode::Validation, "pid must not be zero")
+                    .with_data(json!({ "field": "pid" })));
+            }
+            let watch = manager
+                .watch_process(&params.session_id, params.pid, &params.channel_id)
+                .await
+                .map_err(map_error)?;
+            serialize(ProcessWatchResult { watch })
+        }
+        RpcMethod::SshUnwatchProcess => {
+            let params: UnwatchHostProcessParams = parse(params)?;
+            manager
+                .unwatch_process(&params.session_id, &params.watch_id)
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SshListProcessWatches => {
+            let params: ListProcessWatchesParams = parse(params)?;
+            let items = manager
+                .list_process_watches(params.session_id.as_ref(), params.host_id.as_ref())
+                .await
+                .map_err(map_error)?;
+            serialize(ListProcessWatchesResult { items })
+        }
         _ => Err(RpcError::new(
             ErrorCode::MethodNotFound,
             "method is not an SSH RPC",
@@ -194,7 +342,7 @@ where
     })
 }
 
-fn map_error(error: SshError) -> RpcError {
+pub(crate) fn map_error(error: SshError) -> RpcError {
     match error {
         SshError::HostNotFound(host_id) => RpcError::new(ErrorCode::NotFound, "host was not found")
             .with_data(json!({ "entity": "host", "hostId": host_id })),
@@ -224,8 +372,15 @@ fn map_error(error: SshError) -> RpcError {
             ErrorCode::SshFailure,
             "session input queue is full; retry shortly",
         ),
-        SshError::Remote(reason) => RpcError::new(ErrorCode::SshFailure, "remote command failed")
-            .with_data(json!({ "reason": reason })),
+        SshError::Validation(message) => RpcError::new(ErrorCode::Validation, message),
+        SshError::Remote(reason) => {
+            let code = if reason.contains("is gone") {
+                ErrorCode::NotFound
+            } else {
+                ErrorCode::SshFailure
+            };
+            RpcError::new(code, reason.clone()).with_data(json!({ "reason": reason }))
+        }
         SshError::Storage(_) => {
             RpcError::new(ErrorCode::StorageFailure, "SSH storage operation failed")
         }

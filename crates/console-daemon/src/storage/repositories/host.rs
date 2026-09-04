@@ -23,8 +23,8 @@ impl HostRepository {
                     INSERT INTO hosts(
                         id, name, address, port, username, auth_method,
                         private_key_path, group_name, tags_json, has_secret,
-                        created_at, updated_at, last_connected_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                        created_at, updated_at, last_connected_at, has_sudo_secret
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                     "#,
                     params![
                         stored.id.0,
@@ -43,6 +43,7 @@ impl HostRepository {
                             .last_connected_at
                             .as_ref()
                             .map(|value| value.0.clone()),
+                        stored.has_sudo_secret,
                     ],
                 )?;
                 Ok(())
@@ -97,7 +98,8 @@ impl HostRepository {
                         group_name = ?8,
                         tags_json = ?9,
                         has_secret = ?10,
-                        updated_at = ?11
+                        updated_at = ?11,
+                        has_sudo_secret = ?12
                     WHERE id = ?1
                     "#,
                     params![
@@ -112,6 +114,7 @@ impl HostRepository {
                         tags_json,
                         host.has_secret,
                         host.updated_at.0,
+                        host.has_sudo_secret,
                     ],
                 )?;
                 Ok(changed == 1)
@@ -164,7 +167,7 @@ impl HostRepository {
 const HOST_SELECT: &str = r#"
     SELECT id, name, address, port, username, auth_method, private_key_path,
            group_name, tags_json, has_secret, created_at, updated_at,
-           last_connected_at
+           last_connected_at, has_sudo_secret
     FROM hosts
 "#;
 
@@ -189,6 +192,7 @@ struct HostRow {
     created_at: String,
     updated_at: String,
     last_connected_at: Option<String>,
+    has_sudo_secret: bool,
 }
 
 impl HostRow {
@@ -207,6 +211,7 @@ impl HostRow {
             created_at: row.get(10)?,
             updated_at: row.get(11)?,
             last_connected_at: row.get(12)?,
+            has_sudo_secret: row.get(13)?,
         })
     }
 
@@ -233,6 +238,7 @@ impl HostRow {
             group: self.group,
             tags: decode_json("hosts", "tags_json", &self.tags_json)?,
             has_secret: self.has_secret,
+            has_sudo_secret: self.has_sudo_secret,
             created_at: UtcTimestamp::new(self.created_at),
             updated_at: UtcTimestamp::new(self.updated_at),
             last_connected_at: self.last_connected_at.map(UtcTimestamp::new),
@@ -284,6 +290,24 @@ impl SshKnownHostRepository {
                     )
                     .optional()?;
                 Ok(row)
+            })
+            .await
+    }
+
+    /// Drops every recorded key for an endpoint, whatever the algorithm.
+    ///
+    /// A rebuilt server usually presents a new key of the same type, but it may
+    /// also switch algorithms, so retiring one row would leave the next attempt
+    /// failing on a different one.
+    pub async fn forget(&self, address: &str, port: u16) -> StorageResult<bool> {
+        let address = address.to_owned();
+        self.storage
+            .execute(move |connection| {
+                let removed = connection.execute(
+                    "DELETE FROM ssh_known_hosts WHERE address = ?1 AND port = ?2",
+                    params![address, port],
+                )?;
+                Ok(removed > 0)
             })
             .await
     }

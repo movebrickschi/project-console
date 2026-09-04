@@ -15,8 +15,8 @@ use std::{
 
 use console_proto::{
     DomainEvent, EVENT_NOTIFICATION_METHOD, EventNotification, EventTopic, JsonRpcNotification,
-    JsonRpcResponse, LogBatch, LogEntry, LogGap, MAX_LOG_BATCH_ENTRIES, RunId, SshDataChunk,
-    SshGap, SshSessionId, SubscribeParams, SubscriptionId,
+    JsonRpcResponse, LogBatch, LogEntry, LogGap, MAX_LOG_BATCH_ENTRIES, RunId, ShellDataChunk,
+    ShellGap, ShellSessionId, SshDataChunk, SshGap, SshSessionId, SubscribeParams, SubscriptionId,
 };
 use serde_json::Value;
 use tokio::{
@@ -78,6 +78,7 @@ pub(crate) struct Subscription {
     run_ids: Vec<RunId>,
     delivered: HashMap<RunId, u64>,
     ssh_delivered: HashMap<SshSessionId, u64>,
+    shell_delivered: HashMap<ShellSessionId, u64>,
     dropped: u64,
 }
 
@@ -190,6 +191,31 @@ impl Subscription {
             self.dropped = self.dropped.saturating_add(1);
         }
     }
+
+    /// The local-console counterpart of [`Self::send_ssh_chunk`].
+    fn send_shell_chunk(&mut self, chunk: ShellDataChunk, outbound: &mpsc::Sender<Outbound>) {
+        let session_id = chunk.session_id.clone();
+        let seq = chunk.seq;
+        if let Some(previous) = self.shell_delivered.get(&session_id).copied()
+            && seq > previous.saturating_add(1)
+        {
+            let _ = self.push(
+                DomainEvent::ShellGap {
+                    gap: ShellGap {
+                        session_id: session_id.clone(),
+                        first_missing_seq: previous + 1,
+                        last_missing_seq: seq - 1,
+                    },
+                },
+                outbound,
+            );
+        }
+        if self.push(DomainEvent::ShellData { chunk }, outbound) {
+            self.shell_delivered.insert(session_id, seq);
+        } else {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
 }
 
 /// Subscription registry shared by the reader loop and the event pump.
@@ -273,6 +299,7 @@ impl ClientSession {
             run_ids,
             delivered: HashMap::new(),
             ssh_delivered: HashMap::new(),
+            shell_delivered: HashMap::new(),
             dropped: 0,
         });
         Ok(id)
@@ -372,6 +399,11 @@ fn deliver(
             // Chunks are already coalesced by the SSH session pump; delivering
             // them one by one keeps the per-session watermark simple.
             subscription.send_ssh_chunk(chunk.clone(), outbound);
+            index += 1;
+            continue;
+        }
+        if let DomainEvent::ShellData { chunk } = &events[index] {
+            subscription.send_shell_chunk(chunk.clone(), outbound);
             index += 1;
             continue;
         }

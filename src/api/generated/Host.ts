@@ -11,4 +11,11 @@ export type Host = { id: HostId, name: string, address: string, port: number, us
 /**
  * Whether a password or key passphrase is stored for this host.
  */
-hasSecret: boolean, createdAt: UtcTimestamp, updatedAt: UtcTimestamp, lastConnectedAt: UtcTimestamp | null, };
+hasSecret: boolean, 
+/**
+ * Whether a sudo password is stored. The daemon feeds it to `sudo -S`
+ * when the login user's own rights fall short — reading container names
+ * and images, restarting a container — so the operator need not be in
+ * the docker group or hold passwordless sudo.
+ */
+hasSudoSecret: boolean, createdAt: UtcTimestamp, updatedAt: UtcTimestamp, lastConnectedAt: UtcTimestamp | null, };
