@@ -78,7 +78,7 @@ export function shortcutSummary(settings: TerminalShortcutSettings): string {
   return parts.join(" · ");
 }
 
-export type KeyShortcutAction = "copy" | "paste" | "swallow";
+export type KeyShortcutAction = "copy" | "paste" | "swallow" | "find";
 
 interface KeyLike {
   ctrlKey: boolean;
@@ -98,8 +98,27 @@ function hasCtrl(event: KeyLike, shift: boolean): boolean {
   return event.ctrlKey && !event.metaKey && !event.altKey && event.shiftKey === shift;
 }
 
-function isLetter(event: KeyLike, code: "KeyC" | "KeyV", letter: "c" | "v"): boolean {
+function isLetter(event: KeyLike, code: "KeyC" | "KeyV" | "KeyF" | "KeyG", letter: "c" | "v" | "f" | "g"): boolean {
   return event.code === code || event.key.toLowerCase() === letter;
+}
+
+/** Ctrl/Cmd+F. Also matches the C0 byte xterm may report on keypress. */
+export function isFindShortcut(event: KeyLike): boolean {
+  if (event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) {
+    return false;
+  }
+  return isLetter(event, "KeyF", "f") || event.key === "\x06";
+}
+
+/** F3 or Ctrl/Cmd+G. Shift means previous. */
+export function isFindNextShortcut(event: KeyLike): boolean {
+  if (event.key === "F3") {
+    return true;
+  }
+  if (event.altKey || !(event.ctrlKey || event.metaKey)) {
+    return false;
+  }
+  return isLetter(event, "KeyG", "g");
 }
 
 /**
@@ -128,6 +147,9 @@ export function shortcutActionForKey(
   }
   if (hasCtrl(event, true) && isLetter(event, "KeyV", "v")) {
     return settings.pasteOnCtrlShiftV ? "paste" : null;
+  }
+  if (isFindShortcut(event)) {
+    return "find";
   }
   return null;
 }
@@ -170,6 +192,8 @@ export interface TerminalShortcutBindings {
    * and xterm see it — used by the in-terminal complete overlay.
    */
   beforeKey?: (event: KeyboardEvent) => boolean;
+  /** Opens the terminal find bar. Ctrl+F is never forwarded to the PTY. */
+  onFind?: () => void;
 }
 
 /**
@@ -211,6 +235,13 @@ export function bindTerminalShortcuts(
 
   terminal.attachCustomKeyEventHandler((event) => {
     if (bindings.beforeKey?.(event) === false) {
+      return false;
+    }
+    if (isFindShortcut(event)) {
+      event.preventDefault();
+      if (event.type === "keydown") {
+        bindings.onFind?.();
+      }
       return false;
     }
     if (event.type !== "keydown") {

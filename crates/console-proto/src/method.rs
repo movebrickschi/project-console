@@ -175,6 +175,14 @@ pub enum RpcMethod {
     SftpPackDownload,
     #[serde(rename = "sftp.delete")]
     SftpDelete,
+    #[serde(rename = "sftp.create")]
+    SftpCreate,
+    #[serde(rename = "sftp.rename")]
+    SftpRename,
+    #[serde(rename = "sftp.chmod")]
+    SftpChmod,
+    #[serde(rename = "sftp.quickDelete")]
+    SftpQuickDelete,
     #[serde(rename = "sftp.close")]
     SftpClose,
     #[serde(rename = "events.subscribe")]
@@ -188,7 +196,7 @@ pub enum RpcMethod {
 }
 
 impl RpcMethod {
-    pub const ALL: [Self; 83] = [
+    pub const ALL: [Self; 87] = [
         Self::SystemHello,
         Self::SystemPing,
         Self::SystemInfo,
@@ -267,6 +275,10 @@ impl RpcMethod {
         Self::SftpPackUpload,
         Self::SftpPackDownload,
         Self::SftpDelete,
+        Self::SftpCreate,
+        Self::SftpRename,
+        Self::SftpChmod,
+        Self::SftpQuickDelete,
         Self::SftpClose,
         Self::EventsSubscribe,
         Self::EventsUnsubscribe,
@@ -355,6 +367,10 @@ impl RpcMethod {
             Self::SftpPackUpload => "sftp.packUpload",
             Self::SftpPackDownload => "sftp.packDownload",
             Self::SftpDelete => "sftp.delete",
+            Self::SftpCreate => "sftp.create",
+            Self::SftpRename => "sftp.rename",
+            Self::SftpChmod => "sftp.chmod",
+            Self::SftpQuickDelete => "sftp.quickDelete",
             Self::SftpClose => "sftp.close",
             Self::EventsSubscribe => "events.subscribe",
             Self::EventsUnsubscribe => "events.unsubscribe",
@@ -1062,6 +1078,36 @@ pub struct DeleteSftpEntryParams {
     pub session_id: SftpSessionId,
     /// File or directory to remove; directories are removed recursively.
     pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSftpEntryParams {
+    pub session_id: SftpSessionId,
+    /// Directory the new entry is created in (absolute, `~`, or relative).
+    pub directory: String,
+    /// Single path segment; `/` and `..` are rejected.
+    pub name: String,
+    pub is_dir: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameSftpParams {
+    pub session_id: SftpSessionId,
+    /// Existing file or directory to rename.
+    pub path: String,
+    /// New name in the same directory; `/` and `..` are rejected.
+    pub new_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChmodSftpParams {
+    pub session_id: SftpSessionId,
+    pub path: String,
+    /// Unix permission bits (`0o644`, `0o755`, …). Type bits are not included.
+    pub mode: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]

@@ -15,7 +15,7 @@ export interface Toast {
   detail?: string;
 }
 
-const TOAST_TIMEOUT_MS = 6_000;
+const TOAST_TIMEOUT_MS = 3_000;
 const MAX_TOASTS = 4;
 
 type ResolvedTheme = "light" | "dark";
@@ -38,9 +38,7 @@ export const useUiStore = defineStore("ui", () => {
     nextToastId += 1;
     const toast: Toast = { id, kind, message, ...(detail === undefined ? {} : { detail }) };
     toasts.value = [...toasts.value, toast].slice(-MAX_TOASTS);
-    if (kind !== "error") {
-      window.setTimeout(() => dismiss(id), TOAST_TIMEOUT_MS);
-    }
+    window.setTimeout(() => dismiss(id), TOAST_TIMEOUT_MS);
     return id;
   }
 

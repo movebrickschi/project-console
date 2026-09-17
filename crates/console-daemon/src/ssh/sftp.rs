@@ -56,6 +56,8 @@ const TRANSFER_CHUNK_BYTES: usize = 64 * 1024;
 const TRANSFER_EVENT_INTERVAL: Duration = Duration::from_millis(150);
 /// How long daemon shutdown waits for session teardown.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+/// Budget for a remote `rm -rf`. Large trees can take a while; SFTP walk is slower.
+const QUICK_DELETE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) type SftpOpResult<T> = Result<T, SftpError>;
 
@@ -78,6 +80,8 @@ pub(crate) enum SftpError {
     Connect(String),
     #[error("remote file operation failed: {0}")]
     Remote(String),
+    #[error("{message}")]
+    Validation { field: &'static str, message: String },
     #[error("local file operation failed: {0}")]
     Local(String),
     #[error("the file exceeds the in-app edit limit")]
@@ -396,6 +400,132 @@ impl SftpSessionManager {
         let (link, home) = self.connected(session_id)?;
         let resolved = resolve_path(&link.sftp, home.as_deref(), path).await?;
         delete_recursive(&link.sftp, &resolved).await
+    }
+
+    /// Creates an empty file or directory under `directory`.
+    pub(crate) async fn create_entry(
+        &self,
+        session_id: &SftpSessionId,
+        directory: &str,
+        name: &str,
+        is_dir: bool,
+    ) -> SftpOpResult<()> {
+        let (link, home) = self.connected(session_id)?;
+        let target = resolve_child(&link.sftp, home.as_deref(), directory, name).await?;
+        if is_dir {
+            link.sftp
+                .create_dir(target.clone())
+                .await
+                .map_err(|error| SftpError::Remote(format!("creating directory {target}: {error}")))?;
+            return Ok(());
+        }
+        match link.sftp.try_exists(target.clone()).await {
+            Ok(true) => return Err(SftpError::Remote(format!("{target} already exists"))),
+            Ok(false) => {}
+            Err(error) => {
+                return Err(SftpError::Remote(format!("checking {target}: {error}")));
+            }
+        }
+        let mut file = link
+            .sftp
+            .create(target.clone())
+            .await
+            .map_err(|error| SftpError::Remote(format!("creating {target}: {error}")))?;
+        file.shutdown()
+            .await
+            .map_err(|error| SftpError::Remote(format!("closing {target}: {error}")))?;
+        Ok(())
+    }
+
+    /// Renames a file or directory within its current directory.
+    pub(crate) async fn rename(
+        &self,
+        session_id: &SftpSessionId,
+        path: &str,
+        new_name: &str,
+    ) -> SftpOpResult<()> {
+        let (link, home) = self.connected(session_id)?;
+        let source = resolve_path(&link.sftp, home.as_deref(), path).await?;
+        if source == "/" {
+            return Err(SftpError::Validation {
+                field: "path",
+                message: "the filesystem root cannot be renamed".to_owned(),
+            });
+        }
+        let name = validate_entry_name(new_name)?;
+        let dest = posix_join(&posix_parent(&source), name);
+        if dest == source {
+            return Ok(());
+        }
+        match link.sftp.try_exists(dest.clone()).await {
+            Ok(true) => return Err(SftpError::Remote(format!("{dest} already exists"))),
+            Ok(false) => {}
+            Err(error) => {
+                return Err(SftpError::Remote(format!("checking {dest}: {error}")));
+            }
+        }
+        link.sftp
+            .rename(source.clone(), dest.clone())
+            .await
+            .map_err(|error| SftpError::Remote(format!("renaming {source} to {dest}: {error}")))?;
+        Ok(())
+    }
+
+    /// Sets Unix permission bits on a file or directory.
+    pub(crate) async fn chmod(
+        &self,
+        session_id: &SftpSessionId,
+        path: &str,
+        mode: u32,
+    ) -> SftpOpResult<()> {
+        if mode > 0o7777 {
+            return Err(SftpError::Validation {
+                field: "mode",
+                message: "mode must be a Unix permission (0..=0o7777)".to_owned(),
+            });
+        }
+        let (link, home) = self.connected(session_id)?;
+        let resolved = resolve_path(&link.sftp, home.as_deref(), path).await?;
+        let attrs = FileAttributes {
+            permissions: Some(mode & 0o7777),
+            ..FileAttributes::empty()
+        };
+        link.sftp
+            .set_metadata(resolved.clone(), attrs)
+            .await
+            .map_err(|error| SftpError::Remote(format!("changing mode of {resolved}: {error}")))?;
+        Ok(())
+    }
+
+    /// Deletes a path with a remote `rm -rf`, which is much faster than walking
+    /// a large tree over SFTP.
+    pub(crate) async fn quick_delete(
+        &self,
+        session_id: &SftpSessionId,
+        path: &str,
+    ) -> SftpOpResult<()> {
+        let (link, home) = self.connected(session_id)?;
+        let resolved = resolve_path(&link.sftp, home.as_deref(), path).await?;
+        if is_forbidden_rm_target(&resolved) {
+            return Err(SftpError::Validation {
+                field: "path",
+                message: "refusing to run rm against this path".to_owned(),
+            });
+        }
+        let command = format!("rm -rf -- {}", posix_single_quote(&resolved));
+        let output = exec_command(&link.handle, &command, None, QUICK_DELETE_TIMEOUT)
+            .await
+            .map_err(SftpError::Remote)?;
+        if output.status != 0 {
+            let detail = output.stderr_text();
+            let detail = if detail.trim().is_empty() {
+                format!("rm exited with status {}", output.status)
+            } else {
+                detail
+            };
+            return Err(SftpError::Remote(detail));
+        }
+        Ok(())
     }
 
     /// Starts an upload from a daemon-local file to the remote host and
@@ -1110,6 +1240,55 @@ async fn resolve_path(sftp: &SftpSession, home: Option<&str>, path: &str) -> Sft
         .map_err(|error| SftpError::Remote(format!("resolving {requested}: {error}")))
 }
 
+/// Resolves `directory` and joins a single validated name. The child itself
+/// is not canonicalized: it may not exist yet (`mkdir` / `create`).
+async fn resolve_child(
+    sftp: &SftpSession,
+    home: Option<&str>,
+    directory: &str,
+    name: &str,
+) -> SftpOpResult<String> {
+    let name = validate_entry_name(name)?;
+    let parent = resolve_path(sftp, home, directory).await?;
+    Ok(posix_join(&parent, name))
+}
+
+/// A single path segment: no slashes, no `.` / `..`, no NULs.
+fn validate_entry_name(name: &str) -> SftpOpResult<&str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(SftpError::Validation {
+            field: "name",
+            message: "name must not be empty".to_owned(),
+        });
+    }
+    if trimmed.len() > 255 {
+        return Err(SftpError::Validation {
+            field: "name",
+            message: "name must be at most 255 characters".to_owned(),
+        });
+    }
+    if trimmed == "." || trimmed == ".." {
+        return Err(SftpError::Validation {
+            field: "name",
+            message: "name must not be . or ..".to_owned(),
+        });
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
+        return Err(SftpError::Validation {
+            field: "name",
+            message: "name must be a single path segment".to_owned(),
+        });
+    }
+    Ok(trimmed)
+}
+
+/// Paths `rm -rf` must never be pointed at, even if the operator asked.
+fn is_forbidden_rm_target(path: &str) -> bool {
+    let trimmed = path.trim_end_matches('/');
+    trimmed.is_empty() || matches!(trimmed, "/" | "." | ".." | "~")
+}
+
 fn to_sftp_entry(name: String, path: String, meta: &FileAttributes) -> SftpEntry {
     SftpEntry {
         permissions: permission_string(meta.permissions),
@@ -1354,6 +1533,31 @@ mod tests {
         assert_eq!(permission_string(Some(0o120777)), "lrwxrwxrwx");
         assert_eq!(permission_string(Some(0o100000)), "----------");
         assert_eq!(permission_string(None), "----------");
+    }
+
+    #[test]
+    fn validate_entry_name_rejects_escapes_and_empty() {
+        assert_eq!(validate_entry_name("notes.txt").unwrap(), "notes.txt");
+        assert_eq!(validate_entry_name("  notes.txt  ").unwrap(), "notes.txt");
+        assert!(validate_entry_name("").is_err());
+        assert!(validate_entry_name("   ").is_err());
+        assert!(validate_entry_name(".").is_err());
+        assert!(validate_entry_name("..").is_err());
+        assert!(validate_entry_name("a/b").is_err());
+        assert!(validate_entry_name("a\\b").is_err());
+        assert!(validate_entry_name("a\0b").is_err());
+    }
+
+    #[test]
+    fn rm_refuses_the_filesystem_root_and_relative_sentinels() {
+        assert!(is_forbidden_rm_target("/"));
+        assert!(is_forbidden_rm_target("///"));
+        assert!(is_forbidden_rm_target(""));
+        assert!(is_forbidden_rm_target("."));
+        assert!(is_forbidden_rm_target(".."));
+        assert!(is_forbidden_rm_target("~"));
+        assert!(!is_forbidden_rm_target("/root"));
+        assert!(!is_forbidden_rm_target("/tmp/app"));
     }
 
     #[test]

@@ -142,9 +142,8 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     return openForHost(host.id);
   }
 
-  /** Sends terminal input, splitting oversized pastes into chunks. */
-  async function sendInput(sessionId: SshSessionId, text: string): Promise<void> {
-    const bytes = new TextEncoder().encode(text);
+  /** Writes raw bytes to the PTY, splitting oversized payloads into chunks. */
+  async function sendBytes(sessionId: SshSessionId, bytes: Uint8Array): Promise<boolean> {
     try {
       for (let index = 0; index < bytes.length; index += INPUT_CHUNK_BYTES) {
         await api.writeSshSession({
@@ -152,9 +151,16 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
           dataBase64: bytesToBase64(bytes.subarray(index, index + INPUT_CHUNK_BYTES)),
         });
       }
+      return true;
     } catch (caught) {
       ui.reportError(toDaemonError(caught), "发送终端输入失败");
+      return false;
     }
+  }
+
+  /** Sends terminal input, splitting oversized pastes into chunks. */
+  async function sendInput(sessionId: SshSessionId, text: string): Promise<void> {
+    await sendBytes(sessionId, new TextEncoder().encode(text));
   }
 
   async function resize(sessionId: SshSessionId, cols: number, rows: number): Promise<void> {
@@ -336,6 +342,7 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     registerSink: (sessionId: SshSessionId, sink: DataSink) =>
       stream.registerSink(sessionId, sink),
     sendInput,
+    sendBytes,
     resize,
     noteTitle,
     cwdOf,

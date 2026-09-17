@@ -164,10 +164,10 @@ async fn local_shell_echoes_a_command() {
                 output.push_str(&text);
             }
         }
-        // PowerShell asks where the cursor is before it draws its first prompt
-        // and blocks until something answers. The GUI's terminal emulator does
-        // that on its own; standing in for it here is the only way this test
-        // gets as far as a prompt.
+        // PowerShell (and ConPTY inherit-cursor) ask where the cursor is
+        // before drawing a prompt and block until something answers. The
+        // daemon replies to the inherit-cursor query; the GUI's emulator
+        // answers later ones. This test stands in for the emulator.
         if !answered_cursor_query && output.contains(CURSOR_POSITION_QUERY) {
             write_shell(
                 &client,

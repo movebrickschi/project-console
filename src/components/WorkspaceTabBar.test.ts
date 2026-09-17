@@ -656,6 +656,7 @@ describe("WorkspaceTabBar shortcuts", () => {
     expect(wrapper.text()).toContain("终端快捷键");
     expect(wrapper.text()).toContain("选中即复制");
     expect(wrapper.text()).toContain("命令补全");
+    expect(wrapper.text()).toContain("Ctrl+F");
     const copyOnSelect = wrapper.findAll("input[type='checkbox']").at(0);
     expect((copyOnSelect?.element as HTMLInputElement | undefined)?.checked).toBe(true);
   });

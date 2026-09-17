@@ -80,6 +80,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
         </fieldset>
 
         <fieldset class="choice">
+          <legend>查找</legend>
+          <p class="field-hint">
+            Ctrl+F 在当前终端缓冲区查找并高亮，不会发给远端。Enter / F3 下一个，Shift+Enter 上一个，Esc
+            关闭。
+          </p>
+        </fieldset>
+
+        <fieldset class="choice">
           <legend>命令补全</legend>
           <label class="checkbox">
             <input v-model="complete.settings.enabled" type="checkbox" />

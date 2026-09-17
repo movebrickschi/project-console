@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   bindTerminalShortcuts,
   DEFAULT_TERMINAL_SHORTCUTS,
+  isFindShortcut,
   parseTerminalShortcuts,
   shortcutActionForKey,
   shortcutActionForMouse,
@@ -96,6 +97,26 @@ describe("shortcutActionForKey", () => {
     expect(shortcutActionForKey(key("v"), settings({ pasteOnCtrlV: true }), false)).toBe("paste");
   });
 
+  it("takes Ctrl+F for local find instead of sending it to the PTY", () => {
+    expect(
+      shortcutActionForKey(
+        { key: "f", code: "KeyF", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        settings(),
+        false,
+      ),
+    ).toBe("find");
+    expect(
+      isFindShortcut({
+        key: "f",
+        code: "KeyF",
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+      }),
+    ).toBe(true);
+  });
+
   it("ignores Cmd and Alt so they cannot steal SIGINT or paste", () => {
     expect(shortcutActionForKey(key("c", { meta: true }), settings(), false)).toBeNull();
     expect(shortcutActionForKey(key("c", { alt: true }), settings(), false)).toBeNull();
@@ -141,7 +162,7 @@ describe("bindTerminalShortcuts", () => {
 
   function mount(
     current: TerminalShortcutSettings = settings(),
-    extra: { beforeKey?: (event: KeyboardEvent) => boolean } = {},
+    extra: { beforeKey?: (event: KeyboardEvent) => boolean; onFind?: () => void } = {},
   ): Harness {
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -244,6 +265,22 @@ describe("bindTerminalShortcuts", () => {
     expect(harness.keyHandler(event)).toBe(false);
     expect(harness.written).toEqual(["hello"]);
     expect(harness.selection).toBe("");
+    harness.dispose();
+    harness.host.remove();
+  });
+
+  it("swallows Ctrl+F and opens find so the remote never sees \\x06", () => {
+    const opened: string[] = [];
+    const harness = mount(settings(), { onFind: () => opened.push("find") });
+    const event = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      ctrlKey: true,
+      cancelable: true,
+    });
+    expect(harness.keyHandler(event)).toBe(false);
+    expect(event.defaultPrevented).toBe(true);
+    expect(opened).toEqual(["find"]);
     harness.dispose();
     harness.host.remove();
   });

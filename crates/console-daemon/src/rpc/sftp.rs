@@ -2,12 +2,12 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use console_proto::{
-    AckResult, CloseSftpSessionParams, DeleteSftpEntryParams, DownloadSftpFileParams, EmptyParams,
-    ErrorCode, ListSftpDirectoryParams, ListSftpDirectoryResult, ListSftpSessionsResult,
-    OpenSftpSessionParams, PackDownloadSftpParams, PackUploadSftpParams, ReadSftpFileParams,
-    ReadSftpFileResult, RealpathSftpParams, RealpathSftpResult, RpcError, RpcMethod,
-    SftpSessionResult, SftpTransferResult, UploadSftpFileParams, WriteSftpFileParams,
-    WriteSftpFileResult,
+    AckResult, ChmodSftpParams, CloseSftpSessionParams, CreateSftpEntryParams,
+    DeleteSftpEntryParams, DownloadSftpFileParams, EmptyParams, ErrorCode, ListSftpDirectoryParams,
+    ListSftpDirectoryResult, ListSftpSessionsResult, OpenSftpSessionParams, PackDownloadSftpParams,
+    PackUploadSftpParams, ReadSftpFileParams, ReadSftpFileResult, RealpathSftpParams,
+    RealpathSftpResult, RenameSftpParams, RpcError, RpcMethod, SftpSessionResult,
+    SftpTransferResult, UploadSftpFileParams, WriteSftpFileParams, WriteSftpFileResult,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -129,6 +129,43 @@ pub(crate) async fn dispatch(
                 .map_err(map_error)?;
             serialize(AckResult { accepted: true })
         }
+        RpcMethod::SftpCreate => {
+            let params: CreateSftpEntryParams = parse(params)?;
+            manager
+                .create_entry(
+                    &params.session_id,
+                    &params.directory,
+                    &params.name,
+                    params.is_dir,
+                )
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SftpRename => {
+            let params: RenameSftpParams = parse(params)?;
+            manager
+                .rename(&params.session_id, &params.path, &params.new_name)
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SftpChmod => {
+            let params: ChmodSftpParams = parse(params)?;
+            manager
+                .chmod(&params.session_id, &params.path, params.mode)
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
+        RpcMethod::SftpQuickDelete => {
+            let params: DeleteSftpEntryParams = parse(params)?;
+            manager
+                .quick_delete(&params.session_id, &params.path)
+                .await
+                .map_err(map_error)?;
+            serialize(AckResult { accepted: true })
+        }
         RpcMethod::SftpClose => {
             let params: CloseSftpSessionParams = parse(params)?;
             manager.close(&params.session_id).await.map_err(map_error)?;
@@ -194,6 +231,9 @@ fn map_error(error: SftpError) -> RpcError {
         SftpError::Remote(reason) => {
             RpcError::new(ErrorCode::SftpFailure, "remote file operation failed")
                 .with_data(json!({ "reason": reason }))
+        }
+        SftpError::Validation { field, message } => {
+            RpcError::new(ErrorCode::Validation, message).with_data(json!({ "field": field }))
         }
         SftpError::Local(reason) => {
             RpcError::new(ErrorCode::SftpFailure, "local file operation failed")

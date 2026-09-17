@@ -289,8 +289,14 @@ async fn run_session(
     rows: u16,
 ) {
     let session_id = shared.snapshot().id;
+    let spawn_started = Instant::now();
     let spawned =
         tokio::task::spawn_blocking(move || spawn_pty(&program, &args, &cwd, cols, rows)).await;
+    debug!(
+        session = %session_id,
+        elapsed_ms = spawn_started.elapsed().as_millis(),
+        "local PTY process started"
+    );
 
     let pty = match spawned {
         Ok(Ok(pty)) => pty,
@@ -378,25 +384,16 @@ fn spawn_pty(
         })
         .map_err(|error| ShellError::Spawn(error.to_string()))?;
 
-    let mut command = CommandBuilder::new(program);
-    for arg in args {
-        command.arg(arg);
-    }
-    command.cwd(cwd);
-    command.env("TERM", "xterm-256color");
-    command.env("COLORTERM", "truecolor");
-
-    let child = pair
-        .slave
-        .spawn_command(command)
-        .map_err(|error| ShellError::Spawn(error.to_string()))?;
-    drop(pair.slave);
-
+    // Reader and writer must be live before `spawn_command`. portable-pty 0.9
+    // creates ConPTY with `PSEUDOCONSOLE_INHERIT_CURSOR`, so conhost writes
+    // CSI 6n during setup and blocks the child until it reads a cursor report.
+    // Starting those pipes after spawn left the session blank for the host
+    // timeout (several seconds).
     let mut reader = pair
         .master
         .try_clone_reader()
         .map_err(|error| ShellError::Spawn(error.to_string()))?;
-    let writer = pair
+    let mut writer = pair
         .master
         .take_writer()
         .map_err(|error| ShellError::Spawn(error.to_string()))?;
@@ -420,12 +417,43 @@ fn spawn_pty(
         })
         .map_err(|error| ShellError::Spawn(error.to_string()))?;
 
+    #[cfg(windows)]
+    acknowledge_conpty_inherit_cursor(&mut writer);
+
+    let mut command = CommandBuilder::new(program);
+    for arg in args {
+        command.arg(arg);
+    }
+    command.cwd(cwd);
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+
+    let child = pair
+        .slave
+        .spawn_command(command)
+        .map_err(|error| ShellError::Spawn(error.to_string()))?;
+    drop(pair.slave);
+
     Ok(LivePty {
         master: pair.master,
         writer: Mutex::new(writer),
         output: output_rx,
         child: Arc::new(Mutex::new(child)),
     })
+}
+
+/// Unblocks ConPTY when `portable-pty` requests the inherited cursor.
+///
+/// A GUI console always starts at the origin, so `1;1` is the correct report.
+#[cfg(windows)]
+fn acknowledge_conpty_inherit_cursor(writer: &mut impl Write) {
+    const CURSOR_POSITION_REPORT: &[u8] = b"\x1b[1;1R";
+    if let Err(error) = writer
+        .write_all(CURSOR_POSITION_REPORT)
+        .and_then(|()| writer.flush())
+    {
+        debug!(%error, "failed to acknowledge ConPTY inherit-cursor query");
+    }
 }
 
 enum PumpEnd {
@@ -554,7 +582,7 @@ fn default_shell() -> (String, Vec<String>, String) {
     #[cfg(windows)]
     {
         (
-            "powershell.exe".to_owned(),
+            windows_powershell_exe(),
             vec!["-NoLogo".to_owned()],
             "PowerShell".to_owned(),
         )
@@ -569,6 +597,24 @@ fn default_shell() -> (String, Vec<String>, String) {
             .to_owned();
         (program, Vec::new(), title)
     }
+}
+
+/// Absolute `powershell.exe` so ConPTY does not walk a PATH that may contain
+/// slow or unreachable entries before System32.
+#[cfg(windows)]
+fn windows_powershell_exe() -> String {
+    let system_root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR"));
+    if let Some(root) = system_root {
+        let candidate = PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    "powershell.exe".to_owned()
 }
 
 fn resolve_cwd(requested: Option<&str>) -> ShellResult<PathBuf> {
@@ -599,6 +645,93 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use crate::events::DomainEventBus;
+
+    #[cfg(windows)]
+    #[test]
+    fn inherit_cursor_report_is_origin() {
+        let mut buf = Vec::new();
+        acknowledge_conpty_inherit_cursor(&mut buf);
+        assert_eq!(buf, b"\x1b[1;1R");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conpty_spawn_does_not_block_on_inherit_cursor() {
+        let started = std::time::Instant::now();
+        let pty = spawn_pty(
+            "cmd.exe",
+            &["/d".to_owned(), "/c".to_owned(), "echo ready".to_owned()],
+            Path::new("."),
+            80,
+            24,
+        )
+        .expect("spawn");
+        let elapsed = started.elapsed();
+        drop(pty);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "spawn_pty took {elapsed:?}; ConPTY is likely still waiting for inherit-cursor"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_prompt_arrives_after_cursor_report() {
+        let started = std::time::Instant::now();
+        let mut pty = spawn_pty(
+            &windows_powershell_exe(),
+            &["-NoLogo".to_owned()],
+            Path::new("."),
+            80,
+            24,
+        )
+        .expect("spawn");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "PowerShell CreateProcess hung on ConPTY inherit-cursor: {:?}",
+            started.elapsed()
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let mut output = Vec::new();
+        let mut answered = false;
+        while std::time::Instant::now() < deadline {
+            match pty.output.try_recv() {
+                Ok(bytes) => {
+                    if !answered && bytes.windows(4).any(|window| window == b"\x1b[6n") {
+                        write_pty(&pty.writer, b"\x1b[1;1R").expect("cursor report");
+                        answered = true;
+                    }
+                    output.extend_from_slice(&bytes);
+                    if output.contains(&b'>') {
+                        break;
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+        let elapsed = started.elapsed();
+        drop(pty);
+        let text = String::from_utf8_lossy(&output);
+        assert!(
+            text.contains('>') || text.contains("PS"),
+            "no PowerShell prompt after {elapsed:?}: {text:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_points_at_system32() {
+        let path = PathBuf::from(windows_powershell_exe());
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("powershell.exe")
+        );
+        assert!(path.is_file(), "{}", path.display());
+    }
 
     #[tokio::test]
     async fn rename_updates_the_tab_title() {

@@ -1,27 +1,24 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
 
-import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 
 import type { SftpEntry, SftpSessionInfo } from "../api/generated";
 import { useSftpStore } from "../stores/sftp";
-import { useUiStore } from "../stores/ui";
 import { formatBytes, formatTimestamp } from "../utils/format";
 import { localBaseName, posixCrumbs, posixJoin } from "../utils/posix";
-import ConfirmDialog from "./ConfirmDialog.vue";
-import ContextMenu from "./ContextMenu.vue";
 import SftpDirectoryTree from "./SftpDirectoryTree.vue";
+import SftpEntryContextMenu from "./SftpEntryContextMenu.vue";
 
 /**
  * 单个 SFTP 会话的文件管理器主体：路径栏 + 目录树 + 文件列表。
  *
  * 所有远端状态都住在 sftp store 里，本组件只保留纯 UI 态（路径编辑框、
- * 右键菜单、删除确认）。
+ * 右键菜单）。
  */
 const props = defineProps<{ session: SftpSessionInfo }>();
 
 const sftp = useSftpStore();
-const ui = useUiStore();
 
 const browse = computed(() => sftp.browseOf(props.session.id));
 const crumbs = computed(() => posixCrumbs(browse.value.currentPath));
@@ -30,7 +27,8 @@ const crumbs = computed(() => posixCrumbs(browse.value.currentPath));
 const pathDraft = ref<string | null>(null);
 const pathInputEl = ref<HTMLInputElement | null>(null);
 
-/** 右键菜单指向的条目；为 null 即菜单关着。 */
+/** 右键菜单：open 与条目分开，空白处也能弹出。 */
+const menuOpen = ref(false);
 const menuEntryPath = ref<string | null>(null);
 const menuX = ref(0);
 const menuY = ref(0);
@@ -38,10 +36,6 @@ const menuY = ref(0);
 const menuEntry = computed(
   () => browse.value.entries.find((entry) => entry.path === menuEntryPath.value) ?? null,
 );
-
-/** 等待确认删除的条目。 */
-const deleting = ref<SftpEntry | null>(null);
-const deleteBusy = ref(false);
 
 const connecting = computed(() => props.session.state === "connecting");
 const failed = computed(() => props.session.state === "failed");
@@ -95,63 +89,18 @@ function onRowDoubleClick(entry: SftpEntry): void {
   void sftp.openFile(props.session.id, entry);
 }
 
-function openMenu(entry: SftpEntry, event: MouseEvent): void {
-  menuEntryPath.value = entry.path;
+function openMenu(entry: SftpEntry | null, event: MouseEvent): void {
+  menuEntryPath.value = entry?.path ?? null;
   menuX.value = event.clientX;
   menuY.value = event.clientY;
+  menuOpen.value = true;
+  if (entry !== null) {
+    sftp.selectPath(props.session.id, entry.path);
+  }
 }
 
 function closeMenu(): void {
-  menuEntryPath.value = null;
-}
-
-function menuOpenFile(): void {
-  const entry = menuEntry.value;
-  if (entry !== null && !entry.isDir) {
-    void sftp.openFile(props.session.id, entry);
-  }
-}
-
-function menuOpenDirectory(): void {
-  const entry = menuEntry.value;
-  if (entry !== null) {
-    void sftp.loadDirectory(props.session.id, entry.path);
-  }
-}
-
-async function menuDownload(): Promise<void> {
-  const entry = menuEntry.value;
-  if (entry === null || entry.isDir) {
-    return;
-  }
-  const target = await saveFileDialog({
-    title: `下载「${entry.name}」到…`,
-    defaultPath: entry.name,
-  });
-  if (typeof target === "string" && target !== "") {
-    void sftp.download(props.session.id, entry.path, target);
-  }
-}
-
-function menuDelete(): void {
-  deleting.value = menuEntry.value;
-}
-
-async function confirmDelete(): Promise<void> {
-  const entry = deleting.value;
-  if (entry === null) {
-    return;
-  }
-  deleteBusy.value = true;
-  try {
-    const removed = await sftp.remove(props.session.id, entry.path);
-    if (removed) {
-      ui.notify("success", `已删除「${entry.name}」`);
-      deleting.value = null;
-    }
-  } finally {
-    deleteBusy.value = false;
-  }
+  menuOpen.value = false;
 }
 
 async function packUploadFolder(): Promise<void> {
@@ -163,20 +112,6 @@ async function packUploadFolder(): Promise<void> {
     return;
   }
   void sftp.packUpload(props.session.id, selection, browse.value.currentPath);
-}
-
-async function menuPackDownload(): Promise<void> {
-  const entry = menuEntry.value;
-  if (entry === null) {
-    return;
-  }
-  const target = await openFileDialog({
-    title: `打包下载「${entry.name}」到…`,
-    directory: true,
-  });
-  if (typeof target === "string" && target !== "") {
-    void sftp.packDownload(props.session.id, entry.path, target);
-  }
 }
 
 async function uploadFiles(): Promise<void> {
@@ -270,8 +205,14 @@ async function uploadFiles(): Promise<void> {
       </div>
 
       <div class="body">
-        <aside class="tree scroll-y" aria-label="目录树">
-          <SftpDirectoryTree :session-id="session.id" path="/" label="/" :depth="0" />
+        <aside class="tree scroll-y" aria-label="目录树" @contextmenu.prevent="openMenu(null, $event)">
+          <SftpDirectoryTree
+            :session-id="session.id"
+            path="/"
+            label="/"
+            :depth="0"
+            @entry-menu="openMenu($event.entry, $event.event)"
+          />
         </aside>
 
         <section class="listing">
@@ -281,7 +222,7 @@ async function uploadFiles(): Promise<void> {
           <p v-else-if="browse.loading && browse.entries.length === 0" class="session-notice muted" role="status">
             加载中…
           </p>
-          <div v-else class="table-wrap scroll-y">
+          <div v-else class="table-wrap scroll-y" @contextmenu.prevent="openMenu(null, $event)">
             <table class="files-table">
               <thead>
                 <tr>
@@ -301,8 +242,12 @@ async function uploadFiles(): Promise<void> {
                   v-for="entry in browse.entries"
                   :key="entry.path"
                   class="file-row"
+                  :class="{
+                    'file-row--selected':
+                      browse.selectedPath === entry.path || menuEntryPath === entry.path,
+                  }"
                   @dblclick="onRowDoubleClick(entry)"
-                  @contextmenu.prevent="openMenu(entry, $event)"
+                  @contextmenu.prevent.stop="openMenu(entry, $event)"
                 >
                   <td class="name-cell">
                     <svg
@@ -338,69 +283,13 @@ async function uploadFiles(): Promise<void> {
       </div>
     </template>
 
-    <ContextMenu
-      :open="menuEntry !== null"
+    <SftpEntryContextMenu
+      :session="session"
+      :open="menuOpen"
       :x="menuX"
       :y="menuY"
-      :label="`「${menuEntry?.name ?? ''}」的操作`"
+      :entry="menuEntry"
       @close="closeMenu"
-    >
-      <button
-        v-if="menuEntry !== null && !menuEntry.isDir"
-        type="button"
-        role="menuitem"
-        class="menu-item"
-        @click="menuOpenFile"
-      >
-        在线打开
-      </button>
-      <button
-        v-if="menuEntry?.isDir === true"
-        type="button"
-        role="menuitem"
-        class="menu-item"
-        @click="menuOpenDirectory"
-      >
-        打开
-      </button>
-      <button
-        v-if="menuEntry !== null && !menuEntry.isDir"
-        type="button"
-        role="menuitem"
-        class="menu-item"
-        @click="menuDownload"
-      >
-        下载
-      </button>
-      <button
-        v-if="menuEntry !== null"
-        type="button"
-        role="menuitem"
-        class="menu-item"
-        @click="menuPackDownload"
-      >
-        打包下载
-      </button>
-      <div class="menu-separator" role="separator"></div>
-      <button type="button" role="menuitem" class="menu-item menu-item--danger" @click="menuDelete">
-        删除
-      </button>
-    </ContextMenu>
-
-    <ConfirmDialog
-      :open="deleting !== null"
-      title="删除"
-      :message="
-        deleting?.isDir === true
-          ? `确定删除目录「${deleting?.name ?? ''}」吗？将递归删除其中全部内容。`
-          : `确定删除「${deleting?.name ?? ''}」吗？`
-      "
-      detail="删除发生在远程主机上，无法撤销。"
-      confirm-label="删除"
-      danger
-      :busy="deleteBusy"
-      @confirm="confirmDelete"
-      @cancel="deleting = null"
     />
   </div>
 </template>
@@ -579,7 +468,8 @@ async function uploadFiles(): Promise<void> {
   user-select: none;
 }
 
-.file-row:hover {
+.file-row:hover,
+.file-row--selected {
   background: var(--surface-hover);
 }
 

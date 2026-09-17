@@ -8,6 +8,7 @@ import type {
   AttachShellSessionResult,
   AttachSshSessionParams,
   AttachSshSessionResult,
+  ChmodSftpParams,
   CloseSftpSessionParams,
   CloseShellSessionParams,
   CloseSshSessionParams,
@@ -15,6 +16,7 @@ import type {
   ConnectionStatus,
   CreateCommandParams,
   CreateHostParams,
+  CreateSftpEntryParams,
   CreateNotifyChannelParams,
   CreateProjectParams,
   DeleteCommandParams,
@@ -76,6 +78,7 @@ import type {
   RecordTerminalHistoryParams,
   RealpathSftpParams,
   RealpathSftpResult,
+  RenameSftpParams,
   RenameShellSessionParams,
   ReorderCommandsParams,
   ResizeShellSessionParams,
@@ -358,6 +361,11 @@ export const api = {
   packDownloadSftp: (params: PackDownloadSftpParams) =>
     rpc<SftpTransferResult>("sftp.packDownload", params),
   deleteSftpEntry: (params: DeleteSftpEntryParams) => rpc<AckResult>("sftp.delete", params),
+  createSftpEntry: (params: CreateSftpEntryParams) => rpc<AckResult>("sftp.create", params),
+  renameSftpEntry: (params: RenameSftpParams) => rpc<AckResult>("sftp.rename", params),
+  chmodSftpEntry: (params: ChmodSftpParams) => rpc<AckResult>("sftp.chmod", params),
+  quickDeleteSftpEntry: (params: DeleteSftpEntryParams) =>
+    rpc<AckResult>("sftp.quickDelete", params),
   closeSftpSession: (params: CloseSftpSessionParams) => rpc<AckResult>("sftp.close", params),
 
   subscribe: (params: SubscribeParams) => rpc<SubscribeResult>("events.subscribe", params),

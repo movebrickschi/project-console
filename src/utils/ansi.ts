@@ -199,3 +199,16 @@ export function parseAnsi(line: string): AnsiSegment[] {
 export function stripAnsi(line: string): string {
   return line.replace(ESCAPE_PATTERN, "");
 }
+
+const decoder = new TextDecoder();
+
+/**
+ * True when a PTY chunk contains text a person would see, not just
+ * cursor-position queries and other hidden VT chatter.
+ */
+export function hasVisibleTerminalOutput(bytes: Uint8Array): boolean {
+  if (bytes.length === 0) {
+    return false;
+  }
+  return stripAnsi(decoder.decode(bytes)).trim().length > 0;
+}

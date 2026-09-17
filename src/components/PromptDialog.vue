@@ -1,0 +1,152 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    title: string;
+    message?: string;
+    label?: string;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    placeholder?: string;
+    value?: string;
+    busy?: boolean;
+    validate?: (value: string) => string | null;
+  }>(),
+  {
+    message: "",
+    label: "名称",
+    confirmLabel: "确定",
+    cancelLabel: "取消",
+    placeholder: "",
+    value: "",
+    busy: false,
+  },
+);
+
+const emit = defineEmits<{ confirm: [value: string]; cancel: [] }>();
+
+const draft = ref(props.value);
+const error = ref<string | null>(null);
+const inputEl = ref<HTMLInputElement | null>(null);
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!props.open) {
+    return;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    emit("cancel");
+  }
+}
+
+function submit(): void {
+  const value = draft.value;
+  const invalid = props.validate?.(value) ?? null;
+  error.value = invalid;
+  if (invalid !== null) {
+    inputEl.value?.focus();
+    return;
+  }
+  emit("confirm", value.trim());
+}
+
+onMounted(() => window.addEventListener("keydown", onKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
+
+watch(
+  () => [props.open, props.value] as const,
+  async ([open, value]) => {
+    if (!open) {
+      return;
+    }
+    draft.value = value;
+    error.value = null;
+    await nextTick();
+    inputEl.value?.focus();
+    inputEl.value?.select();
+  },
+  { immediate: true },
+);
+</script>
+
+<template>
+  <Transition name="dialog">
+    <div v-if="open" class="overlay" @click.self="emit('cancel')">
+      <div class="dialog card" role="dialog" aria-modal="true" :aria-label="title">
+        <h2>{{ title }}</h2>
+        <p v-if="message !== ''" class="dialog-message">{{ message }}</p>
+        <label class="field">
+          <span class="field-label">{{ label }}</span>
+          <input
+            ref="inputEl"
+            v-model="draft"
+            class="input"
+            type="text"
+            :placeholder="placeholder"
+            :disabled="busy"
+            autocomplete="off"
+            spellcheck="false"
+            @keydown.enter.prevent="submit"
+          />
+        </label>
+        <p v-if="error !== null" class="field-error" role="alert">{{ error }}</p>
+        <div class="dialog-actions">
+          <button type="button" class="button" :disabled="busy" @click="emit('cancel')">
+            {{ cancelLabel }}
+          </button>
+          <button type="button" class="button button--primary" :disabled="busy" @click="submit">
+            {{ busy ? "处理中…" : confirmLabel }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </Transition>
+</template>
+
+<style scoped>
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: var(--overlay);
+}
+
+.dialog {
+  display: grid;
+  gap: var(--space-3);
+  width: min(420px, 100%);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-lg);
+}
+
+.dialog-message {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.field-label {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.field-error {
+  color: var(--state-error);
+  font-size: 12px;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+</style>

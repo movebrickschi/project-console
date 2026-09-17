@@ -1,6 +1,6 @@
 {
   "identifier": "main-capability",
-  "description": "Minimum permissions for the Project Console main window: window and webview basics, the event bridge used to receive daemon notifications, the directory picker used when registering a project, handing a managed service's own http(s) address to the system browser, reading clipboard text so the terminals can paste, and OS toast notifications for command outcomes. Clipboard writing is not granted — copying stays inside the WebView. Menu, tray, image, resource and filesystem APIs are intentionally not granted; the tray icon is built and driven entirely from Rust, so the WebView cannot reach it.",
+  "description": "Minimum permissions for the Project Console main window: window and webview basics, the event bridge used to receive daemon notifications, native file and directory pickers (projects, SFTP, ZMODEM), handing a managed service's own http(s) address to the system browser, reading clipboard text so the terminals can paste, and OS toast notifications for command outcomes. Clipboard writing is not granted — copying stays inside the WebView. Menu, tray, image, resource and filesystem APIs are intentionally not granted; the tray icon is built and driven entirely from Rust, so the WebView cannot reach it.",
   "windows": ["main"],
   "permissions": [
     "core:app:default",
@@ -16,6 +16,7 @@
     "core:webview:default",
     "clipboard-manager:allow-read-text",
     "dialog:allow-open",
+    "dialog:allow-save",
     "notification:default",
     {
       "identifier": "opener:allow-open-url",

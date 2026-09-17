@@ -201,6 +201,19 @@ describe("sshSessions store", () => {
     expect(atob(first)).toHaveLength(32 * 1024);
   });
 
+  it("sends raw bytes without UTF-8 encoding", async () => {
+    const fixtures = setup();
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useSshSessionsStore();
+
+    const ok = await store.sendBytes(SESSION_ID, Uint8Array.from([0x18, 0xff, 0x00]));
+
+    expect(ok).toBe(true);
+    expect(fixtures.writes).toHaveLength(1);
+    expect(atob(fixtures.writes[0]?.dataBase64 ?? "")).toBe("\x18\xff\x00");
+  });
+
   it("closes a session and moves the active tab to the remaining one", async () => {
     setup();
     const connection = useConnectionStore();

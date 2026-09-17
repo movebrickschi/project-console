@@ -2,7 +2,12 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter, type Router } from "vue-router";
 
-import type { DeleteSftpEntryParams, SftpEntry, WriteSftpFileParams } from "../api/generated";
+import type {
+  CreateSftpEntryParams,
+  DeleteSftpEntryParams,
+  SftpEntry,
+  WriteSftpFileParams,
+} from "../api/generated";
 import {
   installFakeHost,
   sampleSftpEntry,
@@ -148,13 +153,58 @@ describe("FileManagerView", () => {
     expect(wrapper.findAll(".file-row")).toHaveLength(1);
   });
 
-  it("only offers online editing and download for files", async () => {
+  it("hides open-with and editor choices on directories", async () => {
     setup([sampleSftpEntry({ name: "www", path: "/root/www", isDir: true })]);
     const wrapper = await mountView();
 
     await openRowMenu(wrapper);
     const items = wrapper.findAll("[role='menuitem']").map((item) => item.text());
-    expect(items).toEqual(["打开", "打包下载", "删除"]);
+    expect(items).toContain("打开");
+    expect(items).toContain("删除");
+    expect(items).toContain("快速删除(rm命令)");
+    expect(items).toContain("文件权限...");
+    expect(items).toContain("打包下载");
+    expect(items).not.toContain("打开方式");
+    expect(items).not.toContain("选择文本编辑器");
+    expect(items).not.toContain("下载");
+  });
+
+  it("offers open-with and local editors only for files", async () => {
+    setup([sampleSftpEntry()]);
+    const wrapper = await mountView();
+
+    await openRowMenu(wrapper);
+    const items = wrapper.findAll("[role='menuitem']").map((item) => item.text());
+    expect(items).toContain("打开");
+    expect(items).toContain("打开方式");
+    expect(items).toContain("选择文本编辑器");
+    expect(items).toContain("下载");
+    expect(items).toContain("文件权限...");
+  });
+
+  it("creates a file from the new-file prompt", async () => {
+    const creates: CreateSftpEntryParams[] = [];
+    setup([sampleSftpEntry()], {
+      "sftp.create": (params: CreateSftpEntryParams) => {
+        creates.push(params);
+        return { accepted: true };
+      },
+    });
+    const wrapper = await mountView();
+
+    await openRowMenu(wrapper);
+    await clickMenuItem(wrapper, "文件");
+    await flushPromises();
+
+    const input = wrapper.find("[role='dialog'] input");
+    expect(input.exists()).toBe(true);
+    await input.setValue("notes.txt");
+    await clickDialogButton(wrapper, "确定");
+    await flushPromises();
+
+    expect(creates).toEqual([
+      { sessionId: SESSION_ID, directory: "/root", name: "notes.txt", isDir: false },
+    ]);
   });
 
   it("opens nginx.conf in the visual editor on double-click", async () => {

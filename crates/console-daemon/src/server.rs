@@ -1018,6 +1018,10 @@ async fn dispatch_service(request: ParsedRequest, state: &ServerState) -> Dispat
         | RpcMethod::SftpPackUpload
         | RpcMethod::SftpPackDownload
         | RpcMethod::SftpDelete
+        | RpcMethod::SftpCreate
+        | RpcMethod::SftpRename
+        | RpcMethod::SftpChmod
+        | RpcMethod::SftpQuickDelete
         | RpcMethod::SftpClose) => match rpc::sftp::dispatch(method, params, &state.sftp).await {
             Ok(result) => success(id, result),
             Err(error) => failure(Some(id), error),

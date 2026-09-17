@@ -29,7 +29,13 @@ const top = ref(0);
 let restoreTarget: HTMLElement | null = null;
 
 function entries(): HTMLElement[] {
-  return [...(panel.value?.querySelectorAll<HTMLElement>("[role='menuitem']") ?? [])];
+  // 只走顶层项。子菜单里的 menuitem 在折叠时仍在 DOM 里，整表扫进去
+  // 方向键会跳进看不见的「打开方式」。
+  return [
+    ...(panel.value?.querySelectorAll<HTMLElement>(
+      ":scope > [role='menuitem'], :scope > .menu-submenu > [role='menuitem']",
+    ) ?? []),
+  ];
 }
 
 /** 摆放菜单：边上放不下就翻到指针另一侧，翻过去仍放不下就贴边。 */

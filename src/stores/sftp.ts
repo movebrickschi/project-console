@@ -1,8 +1,9 @@
 import { defineStore } from "pinia";
 import { computed, reactive, ref, watch } from "vue";
 
-import { api } from "../api/client";
+import { api, isDesktopHost } from "../api/client";
 import { isNotFound, toDaemonError, type DaemonError } from "../api/errors";
+import { openLocalPath, prepareOpenCachePath } from "../api/localFile";
 import { ErrorCode } from "../api/generated";
 import type {
   HostId,
@@ -13,7 +14,7 @@ import type {
   SubscriptionId,
 } from "../api/generated";
 import { base64ToBytes, bytesToBase64 } from "../utils/base64";
-import { posixParent } from "../utils/posix";
+import { posixJoin, posixParent } from "../utils/posix";
 import { decodeUtf8Text, encodeUtf8Text } from "../utils/textEncoding";
 import { useConnectionStore } from "./connection";
 import { useUiStore } from "./ui";
@@ -564,17 +565,167 @@ export const useSftpStore = defineStore("sftp", () => {
 
   /** 删除文件或目录（目录递归删除），成功后刷新当前目录。 */
   async function remove(sessionId: SftpSessionId, path: string): Promise<boolean> {
+    return mutateEntry(sessionId, path, () => api.deleteSftpEntry({ sessionId, path }), "删除");
+  }
+
+  /** 远端 `rm -rf`，适合大目录；根路径会被守护进程拒绝。 */
+  async function quickDelete(sessionId: SftpSessionId, path: string): Promise<boolean> {
+    return mutateEntry(
+      sessionId,
+      path,
+      () => api.quickDeleteSftpEntry({ sessionId, path }),
+      "快速删除",
+    );
+  }
+
+  async function mutateEntry(
+    sessionId: SftpSessionId,
+    path: string,
+    run: () => Promise<unknown>,
+    verb: string,
+  ): Promise<boolean> {
     try {
-      await api.deleteSftpEntry({ sessionId, path });
+      await run();
     } catch (caught) {
-      ui.reportError(toDaemonError(caught), `删除「${path}」失败`);
+      ui.reportError(toDaemonError(caught), `${verb}「${path}」失败`);
       return false;
     }
     if (editor.value?.sessionId === sessionId && editor.value.path === path) {
       discardEditor();
     }
-    await refreshDirectory(sessionId);
+    await afterMutation(sessionId, posixParent(path));
     return true;
+  }
+
+  /** 在指定目录下新建空文件或空目录。 */
+  async function createEntry(
+    sessionId: SftpSessionId,
+    directory: string,
+    name: string,
+    isDir: boolean,
+  ): Promise<boolean> {
+    try {
+      await api.createSftpEntry({ sessionId, directory, name, isDir });
+    } catch (caught) {
+      ui.reportError(toDaemonError(caught), `新建「${name}」失败`);
+      return false;
+    }
+    await afterMutation(sessionId, directory);
+    return true;
+  }
+
+  /** 在同一目录内重命名。 */
+  async function renameEntry(
+    sessionId: SftpSessionId,
+    path: string,
+    newName: string,
+  ): Promise<boolean> {
+    try {
+      await api.renameSftpEntry({ sessionId, path, newName });
+    } catch (caught) {
+      ui.reportError(toDaemonError(caught), `重命名「${path}」失败`);
+      return false;
+    }
+    const nextPath = posixJoin(posixParent(path), newName);
+    if (editor.value?.sessionId === sessionId && editor.value.path === path) {
+      editor.value.path = nextPath;
+      editor.value.name = newName;
+    }
+    await afterMutation(sessionId, posixParent(path));
+    return true;
+  }
+
+  /** 修改 Unix 权限位。 */
+  async function chmod(sessionId: SftpSessionId, path: string, mode: number): Promise<boolean> {
+    try {
+      await api.chmodSftpEntry({ sessionId, path, mode });
+    } catch (caught) {
+      ui.reportError(toDaemonError(caught), `修改「${path}」权限失败`);
+      return false;
+    }
+    await afterMutation(sessionId, posixParent(path));
+    return true;
+  }
+
+  /**
+   * 把远端文件拉到本机临时目录，再用系统默认程序或指定编辑器打开。
+   *
+   * 只在桌面宿主里可用：下载落在守护进程本机磁盘，打开也由宿主发起。
+   */
+  async function openWithLocal(
+    sessionId: SftpSessionId,
+    entry: SftpEntry,
+    program?: string,
+  ): Promise<boolean> {
+    if (entry.isDir) {
+      return false;
+    }
+    if (!isDesktopHost()) {
+      ui.notify("error", "用本地程序打开需要桌面应用");
+      return false;
+    }
+    let localPath: string;
+    try {
+      localPath = await prepareOpenCachePath(entry.name);
+    } catch (caught) {
+      ui.reportError(toDaemonError(caught), "准备本地缓存失败");
+      return false;
+    }
+    try {
+      const result = await api.downloadSftpFile({
+        sessionId,
+        remotePath: entry.path,
+        localPath,
+      });
+      upsertTransfer(result.transfer);
+      const finished = await awaitTransfer(result.transfer.id);
+      if (finished.state !== "done") {
+        ui.notify("error", `下载「${entry.name}」失败`, finished.error ?? undefined);
+        return false;
+      }
+    } catch (caught) {
+      ui.reportError(toDaemonError(caught), `下载「${entry.name}」失败`);
+      return false;
+    }
+    try {
+      await openLocalPath(localPath, program);
+    } catch (caught) {
+      ui.reportError(toDaemonError(caught), `打开「${entry.name}」失败`);
+      return false;
+    }
+    return true;
+  }
+
+  function awaitTransfer(transferId: SftpTransfer["id"]): Promise<SftpTransfer> {
+    const current = transfers.value.find((item) => item.id === transferId);
+    if (current?.state === "done" || current?.state === "failed") {
+      return Promise.resolve(current);
+    }
+    return new Promise((resolve) => {
+      const stop = watch(
+        transfers,
+        (list) => {
+          const item = list.find((entry) => entry.id === transferId);
+          if (item?.state === "done" || item?.state === "failed") {
+            stop();
+            resolve(item);
+          }
+        },
+        { deep: true },
+      );
+    });
+  }
+
+  async function afterMutation(sessionId: SftpSessionId, directory: string): Promise<void> {
+    const browse = browseOf(sessionId);
+    browse.treeChildren.delete(directory);
+    if (browse.currentPath === directory || browse.currentPath === "") {
+      await refreshDirectory(sessionId);
+      return;
+    }
+    if (browse.expandedPaths.has(directory)) {
+      await loadTreeChildren(sessionId, directory);
+    }
   }
 
   /** 清除已结束（完成/失败）的传输记录。 */
@@ -848,6 +999,11 @@ export const useSftpStore = defineStore("sftp", () => {
     download,
     packDownload,
     remove,
+    quickDelete,
+    createEntry,
+    renameEntry,
+    chmod,
+    openWithLocal,
     clearFinishedTransfers,
     openFile,
     updateEditorContent,

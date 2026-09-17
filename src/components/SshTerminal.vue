@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import "../styles/xterm-palette.css";
@@ -9,6 +10,8 @@ import "../styles/xterm-palette.css";
 import type { SshSessionInfo } from "../api/generated";
 import { readLocalImage } from "../api/client";
 import { useTerminalComplete } from "../composables/terminalComplete";
+import { terminalSearchDecorations, useTerminalFind } from "../composables/terminalFind";
+import { useTerminalZmodem } from "../composables/terminalZmodem";
 import { readCssVar, useXtermPalette } from "../composables/xtermPalette";
 import { LogColorizeStream } from "../utils/logColorize";
 import { toXtermTheme } from "../utils/terminalPalette";
@@ -20,6 +23,8 @@ import { useUiStore } from "../stores/ui";
 import { readClipboard, writeClipboard } from "../utils/clipboard";
 import { bindTerminalShortcuts } from "../utils/terminalShortcuts";
 import TerminalCompletePopup from "./TerminalCompletePopup.vue";
+import TerminalFindBar from "./TerminalFindBar.vue";
+import TerminalZmodemBar from "./TerminalZmodemBar.vue";
 
 const RESIZE_DEBOUNCE_MS = 150;
 
@@ -40,6 +45,7 @@ let fit: FitAddon | null = null;
 let disposeSink: (() => void) | null = null;
 let disposeShortcuts: (() => void) | null = null;
 let disposeComplete: (() => void) | null = null;
+let disposeFind: (() => void) | null = null;
 let colorizer: LogColorizeStream | null = null;
 let observer: ResizeObserver | null = null;
 let resizeTimer: number | null = null;
@@ -112,6 +118,26 @@ const completeCursor = complete.cursor;
 const completeHostSize = complete.hostSize;
 const completeSettingsOpen = complete.settingsOpen;
 
+const find = useTerminalFind({
+  active: () => props.active,
+  decorations: () => terminalSearchDecorations(ui.resolvedTheme),
+});
+const findOpen = find.open;
+const findQuery = find.query;
+const findMatchLabel = find.matchLabel;
+const findResultCount = find.resultCount;
+
+const zmodem = useTerminalZmodem({
+  send: (bytes) => sshSessions.sendBytes(props.session.id, bytes),
+  write: (bytes) => {
+    colorizer?.writeBytes(bytes);
+  },
+  notify: (kind, message) => {
+    ui.notify(kind, message);
+  },
+});
+const zmodemProgress = zmodem.progress;
+
 onMounted(() => {
   const host = container.value;
   const frame = wrap.value;
@@ -130,15 +156,19 @@ onMounted(() => {
   void loadBackground(settings.settings?.terminalBackgroundPath ?? null);
   fit = new FitAddon();
   terminal.loadAddon(fit);
+  const searchAddon = new SearchAddon();
+  terminal.loadAddon(searchAddon);
   terminal.open(host);
   paint();
   disposeComplete = complete.attach(terminal, frame, host);
+  disposeFind = find.attach(searchAddon, frame);
   disposeShortcuts = bindTerminalShortcuts(terminal, host, {
     settings: () => shortcuts.settings,
     writeClipboard,
     readClipboard,
     onPasteFailed: () => ui.notify("info", "剪贴板里没有可粘贴的文本"),
-    beforeKey: (event) => complete.handleKey(event),
+    beforeKey: (event) => find.handleKey(event) && complete.handleKey(event),
+    onFind: find.openFind,
   });
   syncSize();
 
@@ -149,10 +179,13 @@ onMounted(() => {
     { enabled: () => palettes.settingsOf("remote").colorizeLogs !== false },
   );
   // Replays daemon-side scrollback, then streams live output.
-  disposeSink = sshSessions.registerSink(props.session.id, (bytes) => {
-    colorizer?.writeBytes(bytes);
+  disposeSink = sshSessions.registerSink(props.session.id, (bytes, source) => {
+    zmodem.consume(bytes, source);
   });
   terminal.onData((data) => {
+    if (!zmodem.handleInput(data)) {
+      return;
+    }
     complete.handleData(data);
     void sshSessions.sendInput(props.session.id, data);
   });
@@ -199,9 +232,11 @@ onBeforeUnmount(() => {
     window.clearTimeout(resizeTimer);
   }
   observer?.disconnect();
+  disposeFind?.();
   disposeComplete?.();
   disposeShortcuts?.();
   disposeSink?.();
+  zmodem.dispose();
   colorizer?.dispose();
   colorizer = null;
   terminal?.dispose();
@@ -217,6 +252,23 @@ onBeforeUnmount(() => {
     :style="hostStyle"
   >
     <div ref="container" class="terminal-surface"></div>
+    <TerminalZmodemBar
+      v-if="zmodemProgress !== null"
+      :progress="zmodemProgress"
+      @cancel="zmodem.cancel()"
+    />
+    <TerminalFindBar
+      v-if="findOpen"
+      v-model:query="findQuery"
+      :input-id="find.inputId"
+      :match-label="findMatchLabel"
+      :has-matches="findResultCount > 0"
+      :assign-input="find.assignInput"
+      @next="find.nextMatch()"
+      @prev="find.prevMatch()"
+      @close="find.closeFind()"
+      @keydown="find.onFindInputKeydown"
+    />
     <TerminalCompletePopup
       v-if="completeOpen"
       :items="completeItems"

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 
 import { toDaemonError } from "../api/errors";
-import type { HostId } from "../api/generated";
+import type { HostId, SftpEntry } from "../api/generated";
 import {
   FILE_PANE_COLLAPSED_WIDTH,
   FILE_PANE_MAX_WIDTH,
@@ -13,6 +13,7 @@ import { useSftpStore } from "../stores/sftp";
 import { useUiStore } from "../stores/ui";
 import { posixCrumbs } from "../utils/posix";
 import SftpDirectoryTree from "./SftpDirectoryTree.vue";
+import SftpEntryContextMenu from "./SftpEntryContextMenu.vue";
 
 defineOptions({ name: "SessionFilePane" });
 
@@ -48,6 +49,21 @@ const browse = computed(() => (session.value === null ? null : sftp.browseOf(ses
 const crumbs = computed(() => posixCrumbs(browse.value?.currentPath || "/"));
 
 const paneWidth = computed(() => (collapsed.value ? FILE_PANE_COLLAPSED_WIDTH : width.value));
+
+const menuOpen = ref(false);
+const menuEntry = ref<SftpEntry | null>(null);
+const menuX = ref(0);
+const menuY = ref(0);
+
+function openEntryMenu(entry: SftpEntry | null, event: MouseEvent): void {
+  menuEntry.value = entry;
+  menuX.value = event.clientX;
+  menuY.value = event.clientY;
+  menuOpen.value = true;
+  if (entry !== null && session.value !== null) {
+    sftp.selectPath(session.value.id, entry.path);
+  }
+}
 
 function toggleCollapsed(): void {
   collapsed.value = !collapsed.value;
@@ -206,11 +222,27 @@ watch(
             </button>
           </template>
         </nav>
-        <div class="tree scroll-y">
-          <SftpDirectoryTree :session-id="session.id" path="/" label="/" :depth="0" />
+        <div class="tree scroll-y" @contextmenu.prevent="openEntryMenu(null, $event)">
+          <SftpDirectoryTree
+            :session-id="session.id"
+            path="/"
+            label="/"
+            :depth="0"
+            @entry-menu="openEntryMenu($event.entry, $event.event)"
+          />
         </div>
       </template>
     </div>
+
+    <SftpEntryContextMenu
+      v-if="session !== null"
+      :session="session"
+      :open="menuOpen"
+      :x="menuX"
+      :y="menuY"
+      :entry="menuEntry"
+      @close="menuOpen = false"
+    />
 
     <div
       v-if="!collapsed"

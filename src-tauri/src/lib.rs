@@ -8,6 +8,7 @@
 
 mod autostart;
 mod daemon;
+mod local_file;
 mod locate;
 mod tray;
 
@@ -90,7 +91,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::reveal(app);
         }))
-        // Only the directory picker is exposed; no filesystem read/write plugin.
+        // Dialogs only; no general filesystem plugin. ZMODEM uses dedicated
+        // commands that read/write the path the operator just picked.
         .plugin(tauri_plugin_dialog::init())
         // Terminal paste. WebView2 never grants the WebView's own
         // `navigator.clipboard.readText`, so the read happens here instead.
@@ -109,7 +111,14 @@ pub fn run() {
             locate::open_project_directory,
             set_launch_at_login,
             launch_at_login_enabled,
-            read_local_image
+            read_local_image,
+            local_file::stat_local_file,
+            local_file::read_local_file_chunk,
+            local_file::create_local_file,
+            local_file::append_local_file,
+            local_file::join_save_path,
+            local_file::prepare_open_cache_path,
+            local_file::open_local_path
         ])
         .setup(|app| {
             if let Err(error) = daemon::initialize(app.handle()) {

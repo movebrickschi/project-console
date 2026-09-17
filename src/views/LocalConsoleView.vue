@@ -85,7 +85,12 @@ async function openConsole(): Promise<void> {
 .terminal-stage,
 .terminal-pane {
   height: 100%;
+  min-width: 0;
   min-height: 0;
+}
+
+.terminal-stage {
+  overflow: hidden;
 }
 
 .empty-stage {
@@ -96,6 +101,9 @@ async function openConsole(): Promise<void> {
 
 .terminal-pane {
   display: grid;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
   grid-template-rows: auto minmax(0, 1fr);
 }
 

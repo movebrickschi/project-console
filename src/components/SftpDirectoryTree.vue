@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import type { SftpSessionId } from "../api/generated";
+import type { SftpEntry, SftpSessionId } from "../api/generated";
 import { useSftpStore } from "../stores/sftp";
+import { posixParent } from "../utils/posix";
 
 /**
  * 目录树的一个节点，递归渲染子目录和文件。
@@ -22,6 +23,10 @@ const props = withDefaults(
   }>(),
   { isDir: true },
 );
+
+const emit = defineEmits<{
+  entryMenu: [payload: { entry: SftpEntry; event: MouseEvent }];
+}>();
 
 const sftp = useSftpStore();
 
@@ -71,9 +76,30 @@ function openFile(): void {
 }
 
 function childrenOfParent() {
-  const slash = props.path.lastIndexOf("/");
-  const parent = slash <= 0 ? "/" : props.path.slice(0, slash);
-  return browse.value.treeChildren.get(parent);
+  return browse.value.treeChildren.get(posixParent(props.path));
+}
+
+function selfEntry(): SftpEntry {
+  return (
+    browse.value.entries.find((item) => item.path === props.path) ??
+    childrenOfParent()?.find((item) => item.path === props.path) ?? {
+      name: props.label,
+      path: props.path,
+      isDir: props.isDir,
+      isSymlink: false,
+      size: 0,
+      modifiedAt: null,
+      permissions: props.isDir ? "drwxr-xr-x" : "-rw-r--r--",
+      owner: "-",
+      group: "-",
+    }
+  );
+}
+
+function onContextMenu(event: MouseEvent): void {
+  event.preventDefault();
+  event.stopPropagation();
+  emit("entryMenu", { entry: selfEntry(), event });
 }
 </script>
 
@@ -83,6 +109,7 @@ function childrenOfParent() {
       class="tree-row"
       :class="{ 'tree-row--current': isCurrent, 'tree-row--file': !isDir }"
       :style="{ paddingLeft: `${depth * 14 + 4}px` }"
+      @contextmenu="onContextMenu"
     >
       <button
         v-if="isDir"
@@ -146,6 +173,7 @@ function childrenOfParent() {
         :label="child.name"
         :depth="depth + 1"
         :is-dir="child.isDir"
+        @entry-menu="emit('entryMenu', $event)"
       />
     </template>
   </div>

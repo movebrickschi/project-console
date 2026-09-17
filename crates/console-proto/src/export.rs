@@ -93,7 +93,8 @@ pub fn export_types(output_directory: impl AsRef<Path>) -> Result<(), BindingExp
         ReadSftpFileParams, ReadSftpFileResult, WriteSftpFileParams, WriteSftpFileResult,
         UploadSftpFileParams,
         DownloadSftpFileParams, SftpTransferResult, PackUploadSftpParams, PackDownloadSftpParams,
-        DeleteSftpEntryParams, CloseSftpSessionParams,
+        DeleteSftpEntryParams, CreateSftpEntryParams, RenameSftpParams, ChmodSftpParams,
+        CloseSftpSessionParams,
     );
 
     write_barrel(output_directory)?;

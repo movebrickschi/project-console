@@ -108,8 +108,7 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     return result.session;
   }
 
-  async function sendInput(sessionId: ShellSessionId, text: string): Promise<void> {
-    const bytes = new TextEncoder().encode(text);
+  async function sendBytes(sessionId: ShellSessionId, bytes: Uint8Array): Promise<boolean> {
     try {
       for (let index = 0; index < bytes.length; index += INPUT_CHUNK_BYTES) {
         await api.writeShellSession({
@@ -117,9 +116,15 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
           dataBase64: bytesToBase64(bytes.subarray(index, index + INPUT_CHUNK_BYTES)),
         });
       }
+      return true;
     } catch (caught) {
       ui.reportError(toDaemonError(caught), "发送终端输入失败");
+      return false;
     }
+  }
+
+  async function sendInput(sessionId: ShellSessionId, text: string): Promise<void> {
+    await sendBytes(sessionId, new TextEncoder().encode(text));
   }
 
   async function resize(sessionId: ShellSessionId, cols: number, rows: number): Promise<void> {
@@ -287,6 +292,7 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     registerSink: (sessionId: ShellSessionId, sink: DataSink) =>
       stream.registerSink(sessionId, sink),
     sendInput,
+    sendBytes,
     resize,
     close,
     activate,

@@ -2,8 +2,12 @@ import { flushPromises } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  ChmodSftpParams,
   CloseSftpSessionParams,
+  CreateSftpEntryParams,
+  DeleteSftpEntryParams,
   ListSftpDirectoryParams,
+  RenameSftpParams,
   SftpSessionInfo,
   SftpTransfer,
   WriteSftpFileParams,
@@ -285,6 +289,80 @@ describe("sftp store transfers", () => {
 
     store.clearFinishedTransfers();
     expect(store.transfers).toHaveLength(0);
+  });
+});
+
+describe("sftp store mutations", () => {
+  async function connectedStore(extra: RpcHandlers = {}) {
+    const creates: CreateSftpEntryParams[] = [];
+    const renames: RenameSftpParams[] = [];
+    const chmods: ChmodSftpParams[] = [];
+    const deletes: DeleteSftpEntryParams[] = [];
+    const fixtures = setup({
+      "sftp.create": (params: CreateSftpEntryParams) => {
+        creates.push(params);
+        return { accepted: true };
+      },
+      "sftp.rename": (params: RenameSftpParams) => {
+        renames.push(params);
+        return { accepted: true };
+      },
+      "sftp.chmod": (params: ChmodSftpParams) => {
+        chmods.push(params);
+        return { accepted: true };
+      },
+      "sftp.quickDelete": (params: DeleteSftpEntryParams) => {
+        deletes.push(params);
+        return { accepted: true };
+      },
+      ...extra,
+    });
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useSftpStore();
+    await store.openForHost("host-1");
+    fixtures.host.emitEvent(
+      sessionEvent(sampleSftpSession({ state: "connected", homeDirectory: "/root" })),
+    );
+    await flushPromises();
+    return { store, creates, renames, chmods, deletes, fixtures };
+  }
+
+  it("creates a file then refreshes the directory", async () => {
+    const { store, creates, fixtures } = await connectedStore();
+    const listsBefore = fixtures.listCalls.length;
+
+    expect(await store.createEntry(SESSION_ID, "/root", "notes.txt", false)).toBe(true);
+    expect(creates).toEqual([
+      { sessionId: SESSION_ID, directory: "/root", name: "notes.txt", isDir: false },
+    ]);
+    expect(fixtures.listCalls.length).toBeGreaterThan(listsBefore);
+  });
+
+  it("renames in place and follows the open editor", async () => {
+    const { store, renames } = await connectedStore({
+      "sftp.read": () => ({
+        contentBase64: bytesToBase64(new TextEncoder().encode("hello")),
+        size: 5,
+        modifiedAt: "2026-08-13T07:00:00Z",
+      }),
+    });
+    await store.openFile(SESSION_ID, sampleSftpEntry());
+
+    expect(await store.renameEntry(SESSION_ID, "/root/app.log", "app.txt")).toBe(true);
+    expect(renames).toEqual([{ sessionId: SESSION_ID, path: "/root/app.log", newName: "app.txt" }]);
+    expect(store.editor?.path).toBe("/root/app.txt");
+    expect(store.editor?.name).toBe("app.txt");
+  });
+
+  it("sends chmod mode bits and quick-deletes through rm", async () => {
+    const { store, chmods, deletes } = await connectedStore();
+
+    expect(await store.chmod(SESSION_ID, "/root/app.log", 0o755)).toBe(true);
+    expect(chmods).toEqual([{ sessionId: SESSION_ID, path: "/root/app.log", mode: 0o755 }]);
+
+    expect(await store.quickDelete(SESSION_ID, "/root/www")).toBe(true);
+    expect(deletes).toEqual([{ sessionId: SESSION_ID, path: "/root/www" }]);
   });
 });
 

@@ -9,8 +9,11 @@
 
 import { base64ToBytes } from "../utils/base64";
 
+/** Whether the sink is seeing attach replay or a live daemon chunk. */
+export type StreamSource = "replay" | "live";
+
 /** What a terminal component hands over to receive bytes. */
-export type DataSink = (bytes: Uint8Array) => void;
+export type DataSink = (bytes: Uint8Array, source: StreamSource) => void;
 
 /** The shape `ssh.data` and `shell.data` chunks share. */
 export interface StreamChunk {
@@ -90,7 +93,7 @@ export function createSessionStream<Session>(
       void attach(chunk.sessionId);
       return false;
     }
-    sink(base64ToBytes(chunk.dataBase64));
+    sink(base64ToBytes(chunk.dataBase64), "live");
     watermarks.set(chunk.sessionId, chunk.seq);
     return true;
   }
@@ -125,7 +128,7 @@ export function createSessionStream<Session>(
           if (chunk.seq <= (watermarks.get(sessionId) ?? 0)) {
             continue;
           }
-          sink?.(base64ToBytes(chunk.dataBase64));
+          sink?.(base64ToBytes(chunk.dataBase64), "replay");
           watermarks.set(sessionId, chunk.seq);
         }
         if (!page.more) {
