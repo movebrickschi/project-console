@@ -6,11 +6,33 @@ export const FILE_PANE_MIN_WIDTH = 180;
 export const FILE_PANE_MAX_WIDTH = 560;
 export const FILE_PANE_DEFAULT_WIDTH = 248;
 export const FILE_PANE_COLLAPSED_WIDTH = 32;
+/** Keep at least this much horizontal room for the SSH terminal. */
+export const TERMINAL_MIN_WIDTH = 280;
+/** Host monitor panel width when expanded (see HostMonitorPanel styles). */
+export const MONITOR_EXPANDED_WIDTH = 332;
+/** Host monitor panel width when collapsed. */
+export const MONITOR_COLLAPSED_WIDTH = 32;
 
 const WIDTH_KEY = "pc.files.width";
 
+/** Dynamic ceiling so the terminal never shrinks below TERMINAL_MIN_WIDTH. */
+const widthBudgetMax = ref<number | null>(null);
+
+function effectiveMaxWidth(): number {
+  if (widthBudgetMax.value === null) {
+    return FILE_PANE_MAX_WIDTH;
+  }
+  return Math.min(FILE_PANE_MAX_WIDTH, Math.max(0, Math.floor(widthBudgetMax.value)));
+}
+
 function clampWidth(px: number): number {
-  return Math.min(FILE_PANE_MAX_WIDTH, Math.max(FILE_PANE_MIN_WIDTH, Math.round(px)));
+  const max = effectiveMaxWidth();
+  if (max < FILE_PANE_MIN_WIDTH) {
+    // Budget too tight for a usable tree: callers should collapse rather than
+    // crush the terminal. Keep the remembered width untouched here.
+    return Math.min(FILE_PANE_MIN_WIDTH, Math.max(0, Math.round(px)));
+  }
+  return Math.min(max, Math.max(FILE_PANE_MIN_WIDTH, Math.round(px)));
 }
 
 function readStored(): number {
@@ -71,15 +93,45 @@ export function useSessionFilePaneLayout() {
     writeStored(expandedWidth.value);
   }
 
+  const maxWidth = computed(() => Math.max(FILE_PANE_MIN_WIDTH, effectiveMaxWidth()));
+
+  /**
+   * Caps the file pane from the available main-area width, reserving the
+   * monitor column and a minimum terminal width. Returns whether the pane
+   * should collapse because the budget is below FILE_PANE_MIN_WIDTH.
+   */
+  function applyWidthBudget(availableMainPx: number, monitorExpanded: boolean): boolean {
+    const monitor = monitorExpanded ? MONITOR_EXPANDED_WIDTH : MONITOR_COLLAPSED_WIDTH;
+    const budget = availableMainPx - monitor - TERMINAL_MIN_WIDTH;
+    widthBudgetMax.value = budget;
+    if (budget >= FILE_PANE_MIN_WIDTH) {
+      const next = clampWidth(expandedWidth.value);
+      if (next !== expandedWidth.value) {
+        expandedWidth.value = next;
+        if (!resizing.value) {
+          writeStored(expandedWidth.value);
+        }
+      }
+    }
+    return budget < FILE_PANE_MIN_WIDTH;
+  }
+
+  function clearWidthBudget(): void {
+    widthBudgetMax.value = null;
+  }
+
   return {
     expandedWidth,
     resizing,
     width,
+    maxWidth,
     resizeTo,
     resizeBy,
     reset,
     beginResize,
     endResize,
+    applyWidthBudget,
+    clearWidthBudget,
   };
 }
 
@@ -88,4 +140,5 @@ export function resetSessionFilePaneLayout(): void {
   hydrated = false;
   resizing.value = false;
   expandedWidth.value = FILE_PANE_DEFAULT_WIDTH;
+  widthBudgetMax.value = null;
 }

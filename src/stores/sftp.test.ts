@@ -536,3 +536,103 @@ describe("sftp store editor", () => {
     expect(store.editor).toBeNull();
   });
 });
+
+describe("sftp store editor concurrency", () => {
+  it("awaits an in-flight save before returning and re-checks dirty", async () => {
+    let finishWrite: ((value: { size: number; modifiedAt: string }) => void) | null = null;
+    const writes: WriteSftpFileParams[] = [];
+    setup({
+      "sftp.read": () => ({
+        contentBase64: bytesToBase64(new TextEncoder().encode("hello")),
+        size: 5,
+        modifiedAt: "2026-08-13T07:00:00Z",
+      }),
+      "sftp.write": (params: WriteSftpFileParams) => {
+        writes.push(params);
+        return new Promise<{ size: number; modifiedAt: string }>((resolve) => {
+          finishWrite = resolve;
+        });
+      },
+    });
+    const store = useSftpStore();
+    await store.openFile(SESSION_ID, sampleSftpEntry());
+    store.updateEditorContent("changed");
+
+    const first = store.saveEditor();
+    const second = store.saveEditor();
+    // The write starts immediately; the second caller must join it, not start another.
+    expect(writes).toHaveLength(1);
+
+    expect(finishWrite).not.toBeNull();
+    finishWrite!({ size: 7, modifiedAt: "2026-08-13T08:00:01Z" });
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(true);
+    expect(writes).toHaveLength(1);
+    expect(store.editor?.status).toBe("saved");
+  });
+
+  it("returns false from closeEditor when save fails", async () => {
+    setup({
+      "sftp.read": () => ({
+        contentBase64: bytesToBase64(new TextEncoder().encode("hello")),
+        size: 5,
+        modifiedAt: null,
+      }),
+      "sftp.write": () => {
+        throw { code: -32400, message: "connection lost" };
+      },
+    });
+    const store = useSftpStore();
+    await store.openFile(SESSION_ID, sampleSftpEntry());
+    store.updateEditorContent("changed");
+
+    await expect(store.closeEditor()).resolves.toBe(false);
+    expect(store.editor).not.toBeNull();
+  });
+
+  it("aborts openFile when the current dirty editor cannot be closed", async () => {
+    let reads = 0;
+    setup({
+      "sftp.read": () => {
+        reads += 1;
+        return {
+          contentBase64: bytesToBase64(new TextEncoder().encode("hello")),
+          size: 5,
+          modifiedAt: null,
+        };
+      },
+      "sftp.write": () => {
+        throw { code: -32400, message: "connection lost" };
+      },
+    });
+    const store = useSftpStore();
+    await store.openFile(SESSION_ID, sampleSftpEntry());
+    store.updateEditorContent("changed");
+
+    await store.openFile(
+      SESSION_ID,
+      sampleSftpEntry({ name: "other.log", path: "/root/other.log" }),
+    );
+    expect(reads).toBe(1);
+    expect(store.editor?.path).toBe("/root/app.log");
+  });
+});
+
+describe("sftp store awaitTransfer timeout", () => {
+  it("rejects after the timeout and does not hang", async () => {
+    vi.useFakeTimers();
+    const fixtures = setup();
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useSftpStore();
+    // Seed a running transfer without completing it.
+    const transfer = sampleSftpTransfer({ state: "running" });
+    fixtures.host.emitEvent(transferEvent(transfer));
+    await flushPromises();
+
+    const pending = store.awaitTransfer(transfer.id, 1_000);
+    const expectation = expect(pending).rejects.toThrow(/超时/);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expectation;
+  });
+});

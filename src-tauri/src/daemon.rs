@@ -7,7 +7,10 @@ use std::{
 };
 
 use console_client::{ClientConfig, ClientError, ConnectionStatus, DaemonClient};
-use console_proto::{AppPaths, RpcError, RpcMethod};
+use console_proto::{
+    AppPaths, DomainEvent, EventNotification, RpcError, RpcMethod, SubscriptionId,
+    UtcTimestamp,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -112,6 +115,19 @@ pub fn initialize<R: Runtime>(app: &AppHandle<R>) -> Result<(), ClientError> {
     Ok(())
 }
 
+/// Synthetic `events.dropped` so the WebView bumps `sessionEpoch` after a bridge lag.
+fn bridge_events_dropped(count: u64) -> EventNotification {
+    EventNotification {
+        subscription_id: SubscriptionId::new("bridge"),
+        topic: "daemon".to_owned(),
+        // Cosmetic only: the UI keys off `type` + `count`, not the wall clock.
+        occurred_at: UtcTimestamp::new("1970-01-01T00:00:00Z"),
+        event: DomainEvent::EventsDropped {
+            count: u32::try_from(count).unwrap_or(u32::MAX),
+        },
+    }
+}
+
 fn forward_events<R: Runtime>(app: AppHandle<R>, client: &DaemonClient) {
     let mut events = client.subscribe_events();
     tauri::async_runtime::spawn(async move {
@@ -123,8 +139,12 @@ fn forward_events<R: Runtime>(app: AppHandle<R>, client: &DaemonClient) {
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
-                    // The frontend reloads snapshots when it sees a gap report.
+                    // The frontend reloads snapshots when it sees `events.dropped`.
                     warn!(count, "the WebView bridge fell behind the daemon stream");
+                    let dropped = bridge_events_dropped(count);
+                    if let Err(error) = app.emit(DAEMON_EVENT, &dropped) {
+                        debug!(%error, "failed to forward a bridge lag recovery signal");
+                    }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
@@ -134,6 +154,7 @@ fn forward_events<R: Runtime>(app: AppHandle<R>, client: &DaemonClient) {
 
 fn forward_status<R: Runtime>(app: AppHandle<R>, client: &DaemonClient) {
     let mut statuses = client.subscribe_status();
+    let client = client.clone();
     tauri::async_runtime::spawn(async move {
         loop {
             match statuses.recv().await {
@@ -142,7 +163,13 @@ fn forward_status<R: Runtime>(app: AppHandle<R>, client: &DaemonClient) {
                         debug!(%error, "failed to forward a connection status");
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
+                    warn!(count, "the WebView bridge fell behind the status stream");
+                    let status = client.status();
+                    if let Err(error) = app.emit(DAEMON_STATUS_EVENT, &status) {
+                        debug!(%error, "failed to forward recovered connection status");
+                    }
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }

@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { toDaemonError } from "../api/errors";
 import type { HostId, SftpEntry } from "../api/generated";
 import {
   FILE_PANE_COLLAPSED_WIDTH,
-  FILE_PANE_MAX_WIDTH,
   FILE_PANE_MIN_WIDTH,
   useSessionFilePaneLayout,
 } from "../composables/sessionFilePane";
@@ -34,12 +33,17 @@ const {
   expandedWidth,
   resizing,
   width,
+  maxWidth,
   resizeTo,
   resizeBy,
   reset,
   beginResize,
   endResize,
+  applyWidthBudget,
+  clearWidthBudget,
 } = useSessionFilePaneLayout();
+let workspaceObserver: ResizeObserver | null = null;
+let monitorObserver: MutationObserver | null = null;
 const collapsed = ref(window.localStorage.getItem(COLLAPSED_KEY) !== "0");
 const opening = ref(false);
 const paneEl = ref<HTMLElement | null>(null);
@@ -114,7 +118,7 @@ function onResizeKey(event: KeyboardEvent): void {
       resizeTo(FILE_PANE_MIN_WIDTH);
       break;
     case "End":
-      resizeTo(FILE_PANE_MAX_WIDTH);
+      resizeTo(maxWidth.value);
       break;
     default:
       return;
@@ -136,8 +140,62 @@ async function ensureSession(): Promise<void> {
   }
 }
 
+
+function monitorExpandedFromWorkspace(workspace: HTMLElement): boolean {
+  const monitor = workspace.querySelector(".monitor");
+  if (!(monitor instanceof HTMLElement)) {
+    return true;
+  }
+  return !monitor.classList.contains("monitor--collapsed");
+}
+
+function syncWidthBudget(): void {
+  const workspace = paneEl.value?.parentElement;
+  if (workspace === null || workspace === undefined) {
+    return;
+  }
+  // jsdom / detached mounts report 0 — do not collapse or clamp from that.
+  if (workspace.clientWidth <= 0) {
+    return;
+  }
+  const shouldCollapse = applyWidthBudget(
+    workspace.clientWidth,
+    monitorExpandedFromWorkspace(workspace),
+  );
+  if (shouldCollapse && !collapsed.value) {
+    collapsed.value = true;
+    window.localStorage.setItem(COLLAPSED_KEY, "1");
+  }
+}
+
+function bindWorkspaceObservers(): void {
+  const workspace = paneEl.value?.parentElement;
+  if (workspace === null || workspace === undefined) {
+    return;
+  }
+  workspaceObserver?.disconnect();
+  monitorObserver?.disconnect();
+  workspaceObserver = new ResizeObserver(() => syncWidthBudget());
+  workspaceObserver.observe(workspace);
+  const monitor = workspace.querySelector(".monitor");
+  if (monitor !== null) {
+    monitorObserver = new MutationObserver(() => syncWidthBudget());
+    monitorObserver.observe(monitor, { attributes: true, attributeFilter: ["class"] });
+  }
+  syncWidthBudget();
+}
+
 onMounted(() => {
   void sftp.ensureLoaded();
+  bindWorkspaceObservers();
+});
+
+onBeforeUnmount(() => {
+  workspaceObserver?.disconnect();
+  workspaceObserver = null;
+  monitorObserver?.disconnect();
+  monitorObserver = null;
+  clearWidthBudget();
 });
 
 watch(
@@ -252,7 +310,7 @@ watch(
       aria-label="调整文件栏宽度"
       :aria-valuenow="expandedWidth"
       :aria-valuemin="FILE_PANE_MIN_WIDTH"
-      :aria-valuemax="FILE_PANE_MAX_WIDTH"
+      :aria-valuemax="maxWidth"
       tabindex="0"
       @pointerdown="onResizeStart"
       @pointermove="onResizeMove"

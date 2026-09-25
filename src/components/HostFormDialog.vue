@@ -197,21 +197,34 @@ async function toggleReveal(kind: HostSecretKind): Promise<void> {
   shown.value = next;
 
   const host = props.host;
+  const hostId = host?.id ?? null;
   const field = kind === "login" ? secret : sudoSecret;
   const stored = kind === "login" ? host?.hasSecret : host?.hasSudoSecret;
-  if (host === null || stored !== true || field.value !== "" || fetched.value.has(kind)) {
+  if (host === null || hostId === null || stored !== true || field.value !== "" || fetched.value.has(kind)) {
     return;
   }
   revealing.value = kind;
   failure.value = null;
   try {
-    const result = await api.revealHostSecret({ hostId: host.id, kind });
+    const result = await api.revealHostSecret({ hostId, kind });
+    // Dialog closed or switched host while the reveal was in flight: drop the secret.
+    if (!props.open || props.host?.id !== hostId) {
+      return;
+    }
     fetched.value = new Set(fetched.value).add(kind);
     field.value = result.secret ?? "";
   } catch (caught) {
+    if (!props.open || props.host?.id !== hostId) {
+      return;
+    }
     failure.value = toDaemonError(caught);
+    const rolled = new Set(shown.value);
+    rolled.delete(kind);
+    shown.value = rolled;
   } finally {
-    revealing.value = null;
+    if (revealing.value === kind) {
+      revealing.value = null;
+    }
   }
 }
 

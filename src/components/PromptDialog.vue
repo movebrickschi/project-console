@@ -31,8 +31,15 @@ const draft = ref(props.value);
 const error = ref<string | null>(null);
 const inputEl = ref<HTMLInputElement | null>(null);
 
+function requestCancel(): void {
+  if (props.busy) {
+    return;
+  }
+  emit("cancel");
+}
+
 function onKeydown(event: KeyboardEvent): void {
-  if (!props.open) {
+  if (!props.open || props.busy) {
     return;
   }
   if (event.key === "Escape") {
@@ -42,6 +49,9 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function submit(): void {
+  if (props.busy) {
+    return;
+  }
   const value = draft.value;
   const invalid = props.validate?.(value) ?? null;
   error.value = invalid;
@@ -73,7 +83,7 @@ watch(
 
 <template>
   <Transition name="dialog">
-    <div v-if="open" class="overlay" @click.self="emit('cancel')">
+    <div v-if="open" class="overlay" @click.self="requestCancel">
       <div class="dialog card" role="dialog" aria-modal="true" :aria-label="title">
         <h2>{{ title }}</h2>
         <p v-if="message !== ''" class="dialog-message">{{ message }}</p>
@@ -93,7 +103,7 @@ watch(
         </label>
         <p v-if="error !== null" class="field-error" role="alert">{{ error }}</p>
         <div class="dialog-actions">
-          <button type="button" class="button" :disabled="busy" @click="emit('cancel')">
+          <button type="button" class="button" :disabled="busy" @click="requestCancel">
             {{ cancelLabel }}
           </button>
           <button type="button" class="button button--primary" :disabled="busy" @click="submit">

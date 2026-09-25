@@ -28,6 +28,9 @@ import { useWorkspaceTabsStore } from "./workspaceTabs";
  */
 export const AUTO_SAVE_DELAY_MS = 2_500;
 
+/** How long `awaitTransfer` waits before treating the transfer as failed. */
+export const TRANSFER_WAIT_TIMEOUT_MS = 120_000;
+
 /** 每个 SFTP 会话的浏览状态：当前目录、条目与目录树缓存。 */
 export interface SftpBrowseState {
   /** 空字符串表示还没加载过任何目录。 */
@@ -131,6 +134,8 @@ export const useSftpStore = defineStore("sftp", () => {
   const editor = ref<SftpEditorState | null>(null);
 
   let autoSaveTimer: number | null = null;
+  /** Shared in-flight save so concurrent callers await the same write. */
+  let saveInFlight: Promise<boolean> | null = null;
 
   const activeSession = computed(
     () => sessions.value.find((session) => session.id === activeSessionId.value) ?? null,
@@ -696,23 +701,40 @@ export const useSftpStore = defineStore("sftp", () => {
     return true;
   }
 
-  function awaitTransfer(transferId: SftpTransfer["id"]): Promise<SftpTransfer> {
+  function awaitTransfer(
+    transferId: SftpTransfer["id"],
+    timeoutMs: number = TRANSFER_WAIT_TIMEOUT_MS,
+  ): Promise<SftpTransfer> {
     const current = transfers.value.find((item) => item.id === transferId);
     if (current?.state === "done" || current?.state === "failed") {
       return Promise.resolve(current);
     }
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (action: () => void): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        window.clearTimeout(timer);
+        stop();
+        action();
+      };
       const stop = watch(
         transfers,
         (list) => {
           const item = list.find((entry) => entry.id === transferId);
           if (item?.state === "done" || item?.state === "failed") {
-            stop();
-            resolve(item);
+            finish(() => resolve(item));
           }
         },
         { deep: true },
       );
+      const timer = window.setTimeout(() => {
+        finish(() =>
+          reject(new Error(`等待传输完成超时（${Math.round(timeoutMs / 1000)}s）`)),
+        );
+      }, timeoutMs);
     });
   }
 
@@ -741,6 +763,12 @@ export const useSftpStore = defineStore("sftp", () => {
    * 编辑器并引导下载。
    */
   async function openFile(sessionId: SftpSessionId, entry: SftpEntry): Promise<void> {
+    if (editor.value !== null) {
+      const closed = await closeEditor();
+      if (!closed || editor.value !== null) {
+        return;
+      }
+    }
     try {
       const result = await api.readSftpFile({ sessionId, path: entry.path });
       const bytes = base64ToBytes(result.contentBase64);
@@ -821,6 +849,18 @@ export const useSftpStore = defineStore("sftp", () => {
    * `Conflict` 拒绝；`force` 用于用户看过提示后明确选择覆盖。
    */
   async function saveEditor(options: { force?: boolean } = {}): Promise<boolean> {
+    if (saveInFlight !== null) {
+      const ok = await saveInFlight;
+      const state = editor.value;
+      if (state === null) {
+        return ok;
+      }
+      if (state.content !== state.savedContent) {
+        return saveEditor(options);
+      }
+      return state.status !== "failed" && ok;
+    }
+
     const state = editor.value;
     if (state === null) {
       return true;
@@ -831,68 +871,74 @@ export const useSftpStore = defineStore("sftp", () => {
       }
       return true;
     }
-    if (state.status === "saving") {
-      // 已有一次写入在途；内容差异会在它完成后触发下一轮。
-      return true;
-    }
+
     cancelAutoSave();
     const snapshot = state.content;
     state.status = "saving";
     state.errorMessage = null;
-    try {
-      const expected = options.force ? null : state.modifiedAt;
-      const result = await api.writeSftpFile({
-        sessionId: state.sessionId,
-        path: state.path,
-        contentBase64: bytesToBase64(encodeUtf8Text(snapshot, state.bom)),
-        ...(expected === null ? {} : { expectedModifiedAt: expected }),
-      });
-      if (editor.value === state) {
-        state.modifiedAt = result.modifiedAt;
-        state.size = result.size;
+
+    saveInFlight = (async (): Promise<boolean> => {
+      try {
+        const expected = options.force ? null : state.modifiedAt;
+        const result = await api.writeSftpFile({
+          sessionId: state.sessionId,
+          path: state.path,
+          contentBase64: bytesToBase64(encodeUtf8Text(snapshot, state.bom)),
+          ...(expected === null ? {} : { expectedModifiedAt: expected }),
+        });
+        if (editor.value === state) {
+          state.modifiedAt = result.modifiedAt;
+          state.size = result.size;
+        }
+      } catch (caught) {
+        const failure = toDaemonError(caught);
+        if (editor.value === state) {
+          state.status = "failed";
+          state.errorMessage =
+            failure.code === ErrorCode.Conflict
+              ? "服务器上的文件在你编辑期间被别人改过，本次未保存。「重试保存」会用当前内容覆盖服务器版本；「放弃修改」后重新打开可查看最新内容。"
+              : failure.message;
+        }
+        return false;
+      } finally {
+        saveInFlight = null;
       }
-    } catch (caught) {
-      const failure = toDaemonError(caught);
-      if (editor.value === state) {
-        state.status = "failed";
-        state.errorMessage =
-          failure.code === ErrorCode.Conflict
-            ? "服务器上的文件在你编辑期间被别人改过，本次未保存。「重试保存」会用当前内容覆盖服务器版本；「放弃修改」后重新打开可查看最新内容。"
-            : failure.message;
+      if (editor.value !== state) {
+        return true;
       }
-      return false;
-    }
-    if (editor.value !== state) {
+      state.savedContent = snapshot;
+      if (state.content === snapshot) {
+        state.status = "saved";
+      } else {
+        state.status = "dirty";
+        scheduleAutoSave();
+      }
       return true;
-    }
-    state.savedContent = snapshot;
-    if (state.content === snapshot) {
-      state.status = "saved";
-    } else {
-      // 保存期间还在敲字：立刻进入下一轮防抖。
-      state.status = "dirty";
-      scheduleAutoSave();
-    }
-    return true;
+    })();
+
+    return saveInFlight;
   }
 
-  /** 关闭编辑器；有未保存修改时先保存，保存失败则留在编辑器里。 */
-  async function closeEditor(): Promise<void> {
+  /** Close the editor; save dirty content first and return false on failure. */
+  async function closeEditor(): Promise<boolean> {
     const state = editor.value;
     if (state === null) {
-      return;
+      return true;
     }
-    if (state.content !== state.savedContent) {
+    if (state.content !== state.savedContent || state.status === "saving") {
       const saved = await saveEditor();
       if (!saved) {
         ui.notify("error", "自动保存失败，已保留编辑内容；可重试或选择放弃修改");
-        return;
+        return false;
+      }
+      if (editor.value !== null && editor.value.content !== editor.value.savedContent) {
+        return false;
       }
     }
     discardEditor();
+    return true;
   }
 
-  /** 无条件丢弃编辑态（放弃未保存修改）。 */
   function discardEditor(): void {
     cancelAutoSave();
     editor.value = null;
@@ -931,7 +977,8 @@ export const useSftpStore = defineStore("sftp", () => {
           if (
             (transfer.kind === "upload" || transfer.kind === "packUpload") &&
             browse !== undefined &&
-            posixParent(transfer.remotePath) === browse.currentPath
+            (posixParent(transfer.remotePath) === browse.currentPath ||
+              transfer.remotePath === browse.currentPath)
           ) {
             void refreshDirectory(transfer.sessionId);
           }
@@ -1005,6 +1052,7 @@ export const useSftpStore = defineStore("sftp", () => {
     chmod,
     openWithLocal,
     clearFinishedTransfers,
+    awaitTransfer,
     openFile,
     updateEditorContent,
     saveEditor,

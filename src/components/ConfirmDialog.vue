@@ -18,9 +18,17 @@ const props = withDefaults(
 const emit = defineEmits<{ confirm: []; cancel: [] }>();
 
 const confirmButton = ref<HTMLButtonElement | null>(null);
+const cancelButton = ref<HTMLButtonElement | null>(null);
+
+function requestCancel(): void {
+  if (props.busy) {
+    return;
+  }
+  emit("cancel");
+}
 
 function onKeydown(event: KeyboardEvent): void {
-  if (!props.open) {
+  if (!props.open || props.busy) {
     return;
   }
   if (event.key === "Escape") {
@@ -36,15 +44,19 @@ watch(
   () => props.open,
   (open) => {
     if (open) {
-      window.setTimeout(() => confirmButton.value?.focus(), 0);
+      window.setTimeout(() => {
+        const target = props.danger ? cancelButton.value : confirmButton.value;
+        target?.focus();
+      }, 0);
     }
   },
+  { immediate: true },
 );
 </script>
 
 <template>
   <Transition name="dialog">
-    <div v-if="open" class="overlay" @click.self="emit('cancel')">
+    <div v-if="open" class="overlay" @click.self="requestCancel">
       <div
         class="dialog card"
         role="dialog"
@@ -55,7 +67,13 @@ watch(
         <p class="dialog-message">{{ message }}</p>
         <p v-if="detail" class="muted dialog-detail">{{ detail }}</p>
         <div class="dialog-actions">
-          <button type="button" class="button" :disabled="busy" @click="emit('cancel')">
+          <button
+            ref="cancelButton"
+            type="button"
+            class="button"
+            :disabled="busy"
+            @click="requestCancel"
+          >
             {{ cancelLabel }}
           </button>
           <button
