@@ -14,6 +14,10 @@ import {
   useSidebarStore,
 } from "./stores/sidebar";
 import { useUiStore } from "./stores/ui";
+import {
+  consumeEditorsMigrationDiscarded,
+  listTextEditors,
+} from "./utils/sftpEditors";
 import appIcon from "../assets/app-icon.svg?url";
 
 const connection = useConnectionStore();
@@ -124,6 +128,11 @@ function onResizeKey(event: KeyboardEvent): void {
 onMounted(async () => {
   ui.setThemePreference("system");
   void prepareDesktopNotifications();
+  // Drop legacy absolute editor paths / invalid program ids once, then tip the operator.
+  listTextEditors();
+  if (consumeEditorsMigrationDiscarded() > 0) {
+    ui.notify("info", "需重新选择本地编辑器（安全更新）");
+  }
   await connection.initialize();
   await settings.ensureLoaded();
 });

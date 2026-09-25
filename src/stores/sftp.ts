@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from "vue";
 
 import { api, isDesktopHost } from "../api/client";
 import { isNotFound, toDaemonError, type DaemonError } from "../api/errors";
+import { pickLocalProgram } from "../api/dialog";
 import { openLocalPath, prepareOpenCachePath } from "../api/localFile";
 import { ErrorCode } from "../api/generated";
 import type {
@@ -17,6 +18,7 @@ import { base64ToBytes, bytesToBase64 } from "../utils/base64";
 import { posixJoin, posixParent } from "../utils/posix";
 import { decodeUtf8Text, encodeUtf8Text } from "../utils/textEncoding";
 import { useConnectionStore } from "./connection";
+import { addTextEditor, forgetProgramId } from "../utils/sftpEditors";
 import { useUiStore } from "./ui";
 import { useWorkspaceTabsStore } from "./workspaceTabs";
 
@@ -695,10 +697,31 @@ export const useSftpStore = defineStore("sftp", () => {
     try {
       await openLocalPath(localPath, programId);
     } catch (caught) {
-      ui.reportError(toDaemonError(caught), `打开「${entry.name}」失败`);
+      const failure = toDaemonError(caught);
+      if (programId !== undefined && isUnknownProgramId(failure)) {
+        forgetProgramId(programId);
+        ui.notify("info", "本地编辑器已失效，请重新选择");
+        const program = await pickLocalProgram();
+        if (program === null) {
+          return false;
+        }
+        addTextEditor(program.id, program.name);
+        try {
+          await openLocalPath(localPath, program.id);
+          return true;
+        } catch (retryCaught) {
+          ui.reportError(toDaemonError(retryCaught), `打开「${entry.name}」失败`);
+          return false;
+        }
+      }
+      ui.reportError(failure, `打开「${entry.name}」失败`);
       return false;
     }
     return true;
+  }
+
+  function isUnknownProgramId(error: DaemonError): boolean {
+    return /unknown program id/i.test(error.message);
   }
 
   function awaitTransfer(

@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   BUILTIN_EDITOR_ID,
   addTextEditor,
+  consumeEditorsMigrationDiscarded,
+  forgetProgramId,
+  isProgramId,
   listTextEditors,
   preferredEditorId,
   preferredTextEditor,
@@ -13,6 +16,7 @@ import {
 describe("sftpEditors", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    consumeEditorsMigrationDiscarded();
   });
 
   it("stores a picked program id and remembers it as preferred", () => {
@@ -48,5 +52,39 @@ describe("sftpEditors", () => {
       ]),
     );
     expect(listTextEditors()).toEqual([{ id: "ok", name: "OK", programId: "prog-1" }]);
+    expect(consumeEditorsMigrationDiscarded()).toBe(1);
+    expect(consumeEditorsMigrationDiscarded()).toBe(0);
+  });
+
+  it("drops non-prog program ids and resets a dangling preferred editor", () => {
+    window.localStorage.setItem(
+      "pc.sftp.editors",
+      JSON.stringify([
+        { id: "path", name: "Path", programId: "C:\\Editors\\code.exe" },
+        { id: "ok", name: "OK", programId: "prog-ok" },
+      ]),
+    );
+    window.localStorage.setItem("pc.sftp.preferredEditor", "path");
+    expect(listTextEditors()).toEqual([{ id: "ok", name: "OK", programId: "prog-ok" }]);
+    expect(preferredEditorId()).toBe(BUILTIN_EDITOR_ID);
+    expect(consumeEditorsMigrationDiscarded()).toBe(1);
+  });
+
+  it("rejects storing a raw absolute path as a program id", () => {
+    expect(() => addTextEditor("C:\\Editors\\code.exe", "Code")).toThrow(/prog/);
+    expect(listTextEditors()).toEqual([]);
+  });
+
+  it("forgets every editor that still points at an expired program id", () => {
+    const kept = addTextEditor("prog-keep", "Keep");
+    addTextEditor("prog-gone", "Gone");
+    forgetProgramId("prog-gone");
+    expect(listTextEditors()).toEqual([kept]);
+  });
+
+  it("recognizes host-issued program ids only", () => {
+    expect(isProgramId("prog-abc-1")).toBe(true);
+    expect(isProgramId("C:\\Tools\\a.exe")).toBe(false);
+    expect(isProgramId("")).toBe(false);
   });
 });

@@ -127,6 +127,8 @@ pub fn run() {
             local_file::open_local_path
         ])
         .setup(|app| {
+            // Drop leftover open-with cache folders from earlier sessions.
+            local_file::cleanup_open_cache();
             if let Err(error) = daemon::initialize(app.handle()) {
                 // The window still opens so the GUI can show the failure.
                 error!(%error, "failed to initialize the daemon client");

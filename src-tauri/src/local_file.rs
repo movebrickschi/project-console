@@ -278,10 +278,40 @@ pub fn append_local_file(path: String, data_base64: String) -> Result<(), String
     Ok(())
 }
 
+
+/// Folder name under the OS temp directory for `open_local_path` downloads.
+const OPEN_CACHE_DIR_NAME: &str = "project-console-open";
+
+fn open_cache_root() -> PathBuf {
+    std::env::temp_dir().join(OPEN_CACHE_DIR_NAME)
+}
+
+/// Sweeps leftover `project-console-open` session folders.
+///
+/// Called once from GUI setup so the cache cannot grow without bound across
+/// launches. In-use files (still open in an editor) are skipped by ignoring
+/// removal errors. Only startup cleanup is performed; a successful
+/// `open_local_path` leaves its file until the next launch so the operator can
+/// keep editing.
+pub fn cleanup_open_cache() {
+    let root = open_cache_root();
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// A unique cache path under the OS temp directory for opening a remote file.
 #[tauri::command]
 pub fn prepare_open_cache_path(file_name: String) -> Result<String, String> {
-    let root = std::env::temp_dir().join("project-console-open");
+    let root = open_cache_root();
     let folder = root.join(format!("{}", uuid_like()));
     fs::create_dir_all(&folder).map_err(|error| format!("无法创建临时目录：{error}"))?;
     let _ = path_allowlist::approve_dir(&folder)?;
