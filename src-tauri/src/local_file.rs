@@ -1,9 +1,8 @@
-//! Local disk I/O for ZMODEM transfers.
+//! Local disk I/O for ZMODEM transfers and related desktop file helpers.
 //!
-//! Paths come from the native file/directory pickers. The WebView still has
-//! no general filesystem plugin; these commands only exist so a user-chosen
-//! file can be read or written without pulling the whole transfer through a
-//! daemon RPC frame.
+//! Paths reach these commands only after a Rust-side native dialog (or another
+//! trusted Rust flow such as `prepare_open_cache_path`) has registered them in
+//! the session allowlist. The WebView still has no general filesystem plugin.
 
 use std::{
     fs::{self, OpenOptions},
@@ -13,11 +12,164 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
+use tauri::{AppHandle, Runtime};
+use tauri_plugin_dialog::{DialogExt, FilePath};
+
+use crate::path_allowlist::{self, LocalProgramRef};
 
 /// Largest single chunk the WebView may ask to read or append.
 const MAX_CHUNK_BYTES: u32 = 256 * 1024;
 /// Hard cap so a runaway `sz` cannot fill the disk unnoticed.
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
+fn file_path_to_pathbuf(file: FilePath) -> Result<PathBuf, String> {
+    file.into_path()
+        .map_err(|error| format!("invalid dialog path: {error}"))
+}
+
+/// Native multi-file picker; selected paths are allowlisted for this session.
+#[tauri::command]
+pub async fn pick_local_files<R: Runtime>(
+    app: AppHandle<R>,
+    title: Option<String>,
+) -> Result<Option<Vec<String>>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file();
+    if let Some(title) = title {
+        builder = builder.set_title(title);
+    }
+    builder.pick_files(move |files| {
+        let _ = tx.send(files);
+    });
+    match rx.await {
+        Ok(Some(files)) => {
+            let mut approved = Vec::with_capacity(files.len());
+            for file in files {
+                let path = file_path_to_pathbuf(file)?;
+                approved.push(path_allowlist::approve_file(&path)?);
+            }
+            Ok(Some(approved))
+        }
+        Ok(None) => Ok(None),
+        Err(_) => Err("file dialog closed unexpectedly".to_owned()),
+    }
+}
+
+/// Native directory picker; the folder is registered as an allowed prefix.
+#[tauri::command]
+pub async fn pick_local_directory<R: Runtime>(
+    app: AppHandle<R>,
+    title: Option<String>,
+    default_path: Option<String>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file();
+    if let Some(title) = title {
+        builder = builder.set_title(title);
+    }
+    if let Some(default_path) = default_path.filter(|value| !value.is_empty()) {
+        builder = builder.set_directory(default_path);
+    }
+    builder.pick_folder(move |folder| {
+        let _ = tx.send(folder);
+    });
+    match rx.await {
+        Ok(Some(folder)) => {
+            let path = file_path_to_pathbuf(folder)?;
+            Ok(Some(path_allowlist::approve_dir(&path)?))
+        }
+        Ok(None) => Ok(None),
+        Err(_) => Err("directory dialog closed unexpectedly".to_owned()),
+    }
+}
+
+/// Native save-file picker; the chosen destination is allowlisted.
+#[tauri::command]
+pub async fn pick_save_file<R: Runtime>(
+    app: AppHandle<R>,
+    title: Option<String>,
+    default_path: Option<String>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file();
+    if let Some(title) = title {
+        builder = builder.set_title(title);
+    }
+    if let Some(default_path) = default_path.filter(|value| !value.is_empty()) {
+        let as_path = PathBuf::from(&default_path);
+        if let Some(parent) = as_path.parent().filter(|value| !value.as_os_str().is_empty()) {
+            builder = builder.set_directory(parent);
+        }
+        if let Some(name) = as_path.file_name().and_then(|value| value.to_str()) {
+            builder = builder.set_file_name(name);
+        }
+    }
+    builder.save_file(move |file| {
+        let _ = tx.send(file);
+    });
+    match rx.await {
+        Ok(Some(file)) => {
+            let path = file_path_to_pathbuf(file)?;
+            Ok(Some(path_allowlist::approve_file(&path)?))
+        }
+        Ok(None) => Ok(None),
+        Err(_) => Err("save dialog closed unexpectedly".to_owned()),
+    }
+}
+
+/// Native executable picker; returns an opaque program id, never a raw path.
+#[tauri::command]
+pub async fn pick_local_program<R: Runtime>(
+    app: AppHandle<R>,
+    default_path: Option<String>,
+) -> Result<Option<LocalProgramRef>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file();
+    if let Some(default_path) = default_path.filter(|value| !value.is_empty()) {
+        let as_path = PathBuf::from(&default_path);
+        if let Some(parent) = as_path.parent().filter(|value| !value.as_os_str().is_empty()) {
+            builder = builder.set_directory(parent);
+        }
+    }
+    builder.pick_file(move |file| {
+        let _ = tx.send(file);
+    });
+    match rx.await {
+        Ok(Some(file)) => {
+            let path = file_path_to_pathbuf(file)?;
+            Ok(Some(path_allowlist::register_program(&path)?))
+        }
+        Ok(None) => Ok(None),
+        Err(_) => Err("program dialog closed unexpectedly".to_owned()),
+    }
+}
+
+/// Native image picker used for the terminal backdrop; path is allowlisted.
+#[tauri::command]
+pub async fn pick_local_image<R: Runtime>(
+    app: AppHandle<R>,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app
+        .dialog()
+        .file()
+        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"]);
+    if let Some(title) = title {
+        builder = builder.set_title(title);
+    }
+    builder.pick_file(move |file| {
+        let _ = tx.send(file);
+    });
+    match rx.await {
+        Ok(Some(file)) => {
+            let path = file_path_to_pathbuf(file)?;
+            Ok(Some(path_allowlist::approve_file(&path)?))
+        }
+        Ok(None) => Ok(None),
+        Err(_) => Err("image dialog closed unexpectedly".to_owned()),
+    }
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,7 +182,7 @@ pub struct LocalFileStat {
 /// Size and base name of a user-picked file we are about to send.
 #[tauri::command]
 pub fn stat_local_file(path: String) -> Result<LocalFileStat, String> {
-    let path = PathBuf::from(&path);
+    let path = path_allowlist::require_allowed(Path::new(&path))?;
     let metadata = fs::metadata(&path).map_err(|error| format!("无法读取文件：{error}"))?;
     if !metadata.is_file() {
         return Err("所选路径不是文件".to_owned());
@@ -57,6 +209,7 @@ pub fn read_local_file_chunk(path: String, offset: u64, length: u32) -> Result<S
     if length == 0 || length > MAX_CHUNK_BYTES {
         return Err("无效的读取长度".to_owned());
     }
+    let path = path_allowlist::require_allowed(Path::new(&path))?;
     let mut file = fs::File::open(&path).map_err(|error| format!("无法打开文件：{error}"))?;
     let size = file
         .metadata()
@@ -79,7 +232,7 @@ pub fn read_local_file_chunk(path: String, offset: u64, length: u32) -> Result<S
 /// Creates or truncates the destination of an incoming transfer.
 #[tauri::command]
 pub fn create_local_file(path: String) -> Result<(), String> {
-    let path = Path::new(&path);
+    let path = path_allowlist::require_allowed(Path::new(&path))?;
     if path
         .parent()
         .is_some_and(|parent| !parent.as_os_str().is_empty() && !parent.is_dir())
@@ -90,22 +243,25 @@ pub fn create_local_file(path: String) -> Result<(), String> {
         .create(true)
         .write(true)
         .truncate(true)
-        .open(path)
+        .open(&path)
         .map_err(|error| format!("无法创建文件：{error}"))?;
+    let _ = path_allowlist::approve_file(&path)?;
     Ok(())
 }
 
 /// Appends one chunk to a file created for an incoming transfer.
 #[tauri::command]
 pub fn append_local_file(path: String, data_base64: String) -> Result<(), String> {
+    let path = path_allowlist::require_allowed(Path::new(&path))?;
     let bytes = STANDARD
         .decode(data_base64)
         .map_err(|_| "文件内容不是有效的 Base64".to_owned())?;
     if bytes.len() > MAX_CHUNK_BYTES as usize {
         return Err("写入块过大".to_owned());
     }
+    // Only append to an already-created, allowlisted file — never create anew.
     let mut file = OpenOptions::new()
-        .create(true)
+        .create(false)
         .append(true)
         .open(&path)
         .map_err(|error| format!("无法写入文件：{error}"))?;
@@ -128,21 +284,24 @@ pub fn prepare_open_cache_path(file_name: String) -> Result<String, String> {
     let root = std::env::temp_dir().join("project-console-open");
     let folder = root.join(format!("{}", uuid_like()));
     fs::create_dir_all(&folder).map_err(|error| format!("无法创建临时目录：{error}"))?;
+    let _ = path_allowlist::approve_dir(&folder)?;
     let safe = sanitize_file_name(&file_name);
-    Ok(folder.join(safe).to_string_lossy().into_owned())
+    let destination = folder.join(safe);
+    path_allowlist::approve_file(&destination)
 }
 
 /// Opens a previously downloaded local file with the system default app, or
-/// with `with` when the operator picked a specific program.
+/// with a previously picked program identified by `program_id`.
 #[tauri::command]
-pub fn open_local_path(path: String, with: Option<String>) -> Result<(), String> {
-    let path = PathBuf::from(&path);
+pub fn open_local_path(path: String, program_id: Option<String>) -> Result<(), String> {
+    let path = path_allowlist::require_allowed(Path::new(&path))?;
     if !path.is_file() {
         return Err("要打开的本地文件不存在".to_owned());
     }
-    match with {
-        Some(program) if !program.trim().is_empty() => {
-            std::process::Command::new(program.trim())
+    match program_id {
+        Some(id) if !id.trim().is_empty() => {
+            let program = path_allowlist::resolve_program(&id)?;
+            std::process::Command::new(&program)
                 .arg(&path)
                 .spawn()
                 .map_err(|error| format!("无法启动编辑器：{error}"))?;
@@ -167,13 +326,13 @@ fn uuid_like() -> String {
 /// Joins a picked directory and a sanitized name, uniquifying collisions.
 #[tauri::command]
 pub fn join_save_path(directory: String, file_name: String) -> Result<String, String> {
-    let directory = PathBuf::from(&directory);
+    let directory = path_allowlist::require_allowed(Path::new(&directory))?;
     if !directory.is_dir() {
         return Err("保存位置不是目录".to_owned());
     }
     let safe = sanitize_file_name(&file_name);
     let destination = unique_path(&directory, &safe);
-    Ok(destination.to_string_lossy().into_owned())
+    path_allowlist::approve_file(&destination)
 }
 
 fn is_reserved_windows_name(name: &str) -> bool {

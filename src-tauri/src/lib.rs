@@ -9,6 +9,7 @@
 mod autostart;
 mod daemon;
 mod local_file;
+mod path_allowlist;
 mod locate;
 mod tray;
 
@@ -66,15 +67,15 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
 /// without granting the WebView filesystem access.
 #[tauri::command]
 fn read_local_image(path: String) -> Result<String, String> {
-    let path = Path::new(&path);
-    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+    let path = path_allowlist::require_allowed(Path::new(&path))?;
+    let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
     if !metadata.is_file() {
         return Err("所选路径不是文件".to_owned());
     }
     if metadata.len() > TERMINAL_BACKGROUND_LIMIT_BYTES {
         return Err("图片超过 8 MiB".to_owned());
     }
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
     let mime = sniff_image_mime(&bytes).ok_or("只支持 png、jpeg、webp、gif 图片")?;
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
@@ -112,6 +113,11 @@ pub fn run() {
             set_launch_at_login,
             launch_at_login_enabled,
             read_local_image,
+            local_file::pick_local_files,
+            local_file::pick_local_directory,
+            local_file::pick_save_file,
+            local_file::pick_local_program,
+            local_file::pick_local_image,
             local_file::stat_local_file,
             local_file::read_local_file_chunk,
             local_file::create_local_file,

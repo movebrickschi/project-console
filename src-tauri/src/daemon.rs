@@ -10,6 +10,8 @@ use console_client::{ClientConfig, ClientError, ConnectionStatus, DaemonClient};
 use console_proto::{AppPaths, RpcError, RpcMethod};
 use serde::Serialize;
 use serde_json::{Value, json};
+
+use crate::path_allowlist;
 use tauri::{AppHandle, Emitter as _, Manager as _, Runtime, State};
 use tracing::{debug, warn};
 
@@ -240,14 +242,154 @@ pub async fn daemon_call(
             data: None,
         });
     }
+    if method == RpcMethod::SystemGrantLocalPaths {
+        return Err(CommandError {
+            code: console_proto::ErrorCode::InvalidRequest.value(),
+            message: "local path grants are owned by the desktop host".to_owned(),
+            data: None,
+        });
+    }
     let params = if params.is_null() {
         Value::Object(serde_json::Map::new())
     } else {
         params
     };
-    manager
+    ensure_sftp_local_paths_allowed(method, &params)?;
+    ensure_settings_background_allowed(method, &params)?;
+    grant_daemon_sftp_local_paths(manager.client(), method, &params).await?;
+    let result = manager
         .client()
         .call(method, params)
         .await
+        .map_err(CommandError::from)?;
+    if method == RpcMethod::SettingsGet {
+        approve_settings_background_from_result(&result);
+    }
+    Ok(result)
+}
+
+
+/// Rejects SFTP transfer RPCs whose local path was not approved by a Rust dialog
+/// (or another trusted host-side registration) for this session.
+fn ensure_sftp_local_paths_allowed(method: RpcMethod, params: &Value) -> Result<(), CommandError> {
+    let keys: &[&str] = match method {
+        RpcMethod::SftpUpload | RpcMethod::SftpDownload | RpcMethod::SftpPackUpload => {
+            &["localPath"]
+        }
+        RpcMethod::SftpPackDownload => &["localDir"],
+        _ => return Ok(()),
+    };
+    for key in keys {
+        let Some(raw) = params.get(*key).and_then(Value::as_str) else {
+            return Err(CommandError {
+                code: console_proto::ErrorCode::InvalidParams.value(),
+                message: format!("missing local path parameter: {key}"),
+                data: Some(json!({ "field": key })),
+            });
+        };
+        if raw.trim().is_empty() {
+            return Err(CommandError {
+                code: console_proto::ErrorCode::InvalidParams.value(),
+                message: format!("local path parameter must not be empty: {key}"),
+                data: Some(json!({ "field": key })),
+            });
+        }
+        if !path_allowlist::is_path_allowed(std::path::Path::new(raw)) {
+            return Err(CommandError {
+                code: console_proto::ErrorCode::InvalidParams.value(),
+                message: format!("local path is not approved for this session: {key}"),
+                data: Some(json!({ "field": key })),
+            });
+        }
+    }
+    Ok(())
+}
+
+
+
+/// Pushes GUI-approved local paths into the daemon allowlist before transfer RPCs.
+///
+/// The WebView cannot call `system.grantLocalPaths` itself; only this host path
+/// runs after `ensure_sftp_local_paths_allowed`, so the daemon never learns a
+/// path the session allowlist rejected.
+async fn grant_daemon_sftp_local_paths(
+    client: &DaemonClient,
+    method: RpcMethod,
+    params: &Value,
+) -> Result<(), CommandError> {
+    let (files, dirs): (Vec<String>, Vec<String>) = match method {
+        RpcMethod::SftpUpload | RpcMethod::SftpDownload => {
+            let path = params
+                .get("localPath")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CommandError::internal("missing localPath for grant"))?;
+            (vec![path.to_owned()], Vec::new())
+        }
+        RpcMethod::SftpPackUpload => {
+            let path = params
+                .get("localPath")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CommandError::internal("missing localPath for grant"))?;
+            let as_path = std::path::Path::new(path);
+            if as_path.is_dir() {
+                (Vec::new(), vec![path.to_owned()])
+            } else {
+                (vec![path.to_owned()], Vec::new())
+            }
+        }
+        RpcMethod::SftpPackDownload => {
+            let path = params
+                .get("localDir")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CommandError::internal("missing localDir for grant"))?;
+            (Vec::new(), vec![path.to_owned()])
+        }
+        _ => return Ok(()),
+    };
+    client
+        .call(
+            RpcMethod::SystemGrantLocalPaths,
+            json!({ "files": files, "dirs": dirs }),
+        )
+        .await
+        .map(|_| ())
         .map_err(CommandError::from)
 }
+
+/// Settings may persist a previously picked backdrop path. Saving a new one
+/// still requires the path to be on the session allowlist (dialog-approved).
+fn ensure_settings_background_allowed(method: RpcMethod, params: &Value) -> Result<(), CommandError> {
+    if method != RpcMethod::SettingsUpdate {
+        return Ok(());
+    }
+    let Some(raw) = params
+        .pointer("/settings/terminalBackgroundPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    if !path_allowlist::is_path_allowed(std::path::Path::new(raw)) {
+        return Err(CommandError {
+            code: console_proto::ErrorCode::InvalidParams.value(),
+            message: "terminal background path is not approved for this session".to_owned(),
+            data: Some(json!({ "field": "terminalBackgroundPath" })),
+        });
+    }
+    Ok(())
+}
+
+/// Re-approves a daemon-persisted backdrop so `read_local_image` works after restart.
+fn approve_settings_background_from_result(result: &Value) {
+    let Some(raw) = result
+        .pointer("/settings/terminalBackgroundPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let _ = path_allowlist::approve_file(std::path::Path::new(raw));
+}
+

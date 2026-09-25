@@ -47,6 +47,8 @@ export * from "./GetHostMonitorParams";
 export * from "./GetProjectParams";
 export * from "./GetRunParams";
 export * from "./GitInfo";
+export * from "./GrantLocalPathsParams";
+export * from "./GrantLocalPathsResult";
 export * from "./HelloParams";
 export * from "./HelloResult";
 export * from "./Host";

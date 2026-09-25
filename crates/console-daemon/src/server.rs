@@ -13,9 +13,9 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use console_proto::{
     AckResult, DaemonHealth, DaemonHealthState, DaemonInfo, DomainEvent, EmptyParams, ErrorCode,
-    HelloParams, HelloResult, JsonRpcRequest, JsonRpcResponse, PROTOCOL_VERSION, PingResult,
-    RequestId, RpcError, RpcMethod, RuntimeInfo, SessionId, ShutdownParams, SystemInfoResult,
-    UtcTimestamp,
+    GrantLocalPathsParams, GrantLocalPathsResult, HelloParams, HelloResult, JsonRpcRequest,
+    JsonRpcResponse, PROTOCOL_VERSION, PingResult, RequestId, RpcError, RpcMethod, RuntimeInfo,
+    SessionId, ShutdownParams, SystemInfoResult, UtcTimestamp,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -33,6 +33,7 @@ use uuid::Uuid;
 use crate::diagnostics::{HEARTBEAT_INTERVAL, SessionRecord};
 use crate::events::DomainEventBus;
 use crate::instance::InstanceGuard;
+use crate::local_path::LocalPathAllowlist;
 use crate::logs::{LogManager, default_retention};
 use crate::process::ProcessManager;
 use crate::rpc;
@@ -70,6 +71,7 @@ struct ServerState {
     ssh: SshSessionManager,
     shell: ShellSessionManager,
     sftp: SftpSessionManager,
+    local_paths: LocalPathAllowlist,
     settings: SettingsRepository,
     channels: NotifyChannelRepository,
     events: DomainEventBus,
@@ -246,6 +248,7 @@ impl RunningDaemon {
             ssh,
             shell,
             sftp,
+            local_paths: LocalPathAllowlist::new(),
             settings: settings_repository,
             channels: channel_repository,
             events: event_bus,
@@ -897,6 +900,20 @@ async fn dispatch_service(request: ParsedRequest, state: &ServerState) -> Dispat
                 },
             )
         }
+        RpcMethod::SystemGrantLocalPaths => {
+            let params = match parse_params::<GrantLocalPathsParams>(params, &id) {
+                Ok(params) => params,
+                Err(dispatch) => return *dispatch,
+            };
+            match state.local_paths.grant(&params.files, &params.dirs) {
+                Ok((files, dirs)) => success(id, GrantLocalPathsResult { files, dirs }),
+                Err(message) => failure(
+                    Some(id),
+                    RpcError::new(ErrorCode::Validation, message)
+                        .with_data(json!({ "field": "paths" })),
+                ),
+            }
+        }
         method @ (RpcMethod::ProjectsList
         | RpcMethod::ProjectsGet
         | RpcMethod::ProjectsCreate
@@ -1022,10 +1039,12 @@ async fn dispatch_service(request: ParsedRequest, state: &ServerState) -> Dispat
         | RpcMethod::SftpRename
         | RpcMethod::SftpChmod
         | RpcMethod::SftpQuickDelete
-        | RpcMethod::SftpClose) => match rpc::sftp::dispatch(method, params, &state.sftp).await {
-            Ok(result) => success(id, result),
-            Err(error) => failure(Some(id), error),
-        },
+        | RpcMethod::SftpClose) => {
+            match rpc::sftp::dispatch(method, params, &state.sftp, &state.local_paths).await {
+                Ok(result) => success(id, result),
+                Err(error) => failure(Some(id), error),
+            }
+        }
         // Every protocol method is handled above; adding one to `RpcMethod`
         // intentionally breaks this match until the daemon implements it.
         method @ (RpcMethod::SettingsGet | RpcMethod::SettingsUpdate) => {

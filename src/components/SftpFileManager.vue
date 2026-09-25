@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
 
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { pickLocalFiles, pickLocalDirectory } from "../api/dialog";
 
 import type { SftpEntry, SftpSessionInfo } from "../api/generated";
 import { useSftpStore } from "../stores/sftp";
@@ -104,10 +104,7 @@ function closeMenu(): void {
 }
 
 async function packUploadFolder(): Promise<void> {
-  const selection = await openFileDialog({
-    title: "选择要打包上传的文件夹",
-    directory: true,
-  });
+  const selection = await pickLocalDirectory("选择要打包上传的文件夹");
   if (typeof selection !== "string" || selection === "") {
     return;
   }
@@ -115,14 +112,10 @@ async function packUploadFolder(): Promise<void> {
 }
 
 async function uploadFiles(): Promise<void> {
-  const selection = await openFileDialog({
-    title: "选择要上传的文件",
-    multiple: true,
-  });
-  if (selection === null) {
+  const paths = await pickLocalFiles("选择要上传的文件");
+  if (paths === null) {
     return;
   }
-  const paths = Array.isArray(selection) ? selection : [selection];
   const directory = browse.value.currentPath;
   for (const localPath of paths) {
     void sftp.upload(props.session.id, localPath, posixJoin(directory, localBaseName(localPath)));

@@ -1,9 +1,8 @@
 <script setup lang="ts">
+import { pickLocalFiles, pickLocalDirectory, pickLocalProgram, pickSaveFile } from "../api/dialog";
 import { computed, ref } from "vue";
 
-import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 
-import { pickExecutable } from "../api/dialog";
 import type { SftpEntry, SftpSessionInfo } from "../api/generated";
 import { useSftpStore } from "../stores/sftp";
 import { useUiStore } from "../stores/ui";
@@ -108,7 +107,7 @@ function menuOpen(): void {
   }
   const preferred = editors.value.find((item) => item.id === preferredId.value);
   if (preferred !== undefined) {
-    void sftp.openWithLocal(props.session.id, entry, preferred.program);
+    void sftp.openWithLocal(props.session.id, entry, preferred.programId);
     return;
   }
   void sftp.openFile(props.session.id, entry);
@@ -135,11 +134,11 @@ async function menuOpenWithProgram(): Promise<void> {
   if (entry === null || entry.isDir) {
     return;
   }
-  const program = await pickExecutable();
+  const program = await pickLocalProgram();
   if (program === null) {
     return;
   }
-  void sftp.openWithLocal(props.session.id, entry, program);
+  void sftp.openWithLocal(props.session.id, entry, program.id);
 }
 
 function menuOpenEditor(editor: SftpTextEditor): void {
@@ -147,17 +146,17 @@ function menuOpenEditor(editor: SftpTextEditor): void {
   preferredId.value = editor.id;
   const entry = props.entry;
   if (entry !== null && !entry.isDir) {
-    void sftp.openWithLocal(props.session.id, entry, editor.program);
+    void sftp.openWithLocal(props.session.id, entry, editor.programId);
   }
 }
 
 async function menuAddEditor(): Promise<void> {
-  const program = await pickExecutable();
+  const program = await pickLocalProgram();
   if (program === null) {
     return;
   }
-  pendingEditorProgram.value = program;
-  promptDraft.value = localBaseName(program);
+  pendingEditorProgram.value = program.id;
+  promptDraft.value = program.name;
   promptKind.value = "editor-name";
 }
 
@@ -175,24 +174,17 @@ async function menuDownload(): Promise<void> {
   if (entry === null || entry.isDir) {
     return;
   }
-  const target = await saveFileDialog({
-    title: `下载「${entry.name}」到…`,
-    defaultPath: entry.name,
-  });
+  const target = await pickSaveFile(`下载「${entry.name}」到…`, entry.name);
   if (typeof target === "string" && target !== "") {
     void sftp.download(props.session.id, entry.path, target);
   }
 }
 
 async function menuUpload(): Promise<void> {
-  const selection = await openFileDialog({
-    title: "选择要上传的文件",
-    multiple: true,
-  });
-  if (selection === null) {
+  const paths = await pickLocalFiles("选择要上传的文件");
+  if (paths === null) {
     return;
   }
-  const paths = Array.isArray(selection) ? selection : [selection];
   const directory = targetDirectory.value;
   for (const localPath of paths) {
     void sftp.upload(props.session.id, localPath, posixJoin(directory, localBaseName(localPath)));
@@ -200,10 +192,7 @@ async function menuUpload(): Promise<void> {
 }
 
 async function menuPackUpload(): Promise<void> {
-  const selection = await openFileDialog({
-    title: "选择要打包上传的文件夹",
-    directory: true,
-  });
+  const selection = await pickLocalDirectory("选择要打包上传的文件夹");
   if (typeof selection === "string" && selection !== "") {
     void sftp.packUpload(props.session.id, selection, targetDirectory.value);
   }
@@ -214,10 +203,7 @@ async function menuPackDownload(): Promise<void> {
   if (entry === null) {
     return;
   }
-  const target = await openFileDialog({
-    title: `打包下载「${entry.name}」到…`,
-    directory: true,
-  });
+  const target = await pickLocalDirectory(`打包下载「${entry.name}」到…`);
   if (typeof target === "string" && target !== "") {
     void sftp.packDownload(props.session.id, entry.path, target);
   }
@@ -247,7 +233,7 @@ async function confirmPrompt(value: string): Promise<void> {
       preferredId.value = editor.id;
       const entry = props.entry;
       if (entry !== null && !entry.isDir) {
-        void sftp.openWithLocal(props.session.id, entry, editor.program);
+        void sftp.openWithLocal(props.session.id, entry, editor.programId);
       }
       promptKind.value = null;
       return;
@@ -397,7 +383,7 @@ async function confirmPermissions(mode: number): Promise<void> {
           role="menuitem"
           class="menu-item"
           :class="{ 'menu-item--current': preferredId === editor.id }"
-          :title="editor.program"
+          :title="editor.name"
           @click="menuOpenEditor(editor)"
         >
           {{ editor.name }}

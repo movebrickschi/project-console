@@ -57,7 +57,7 @@ pub fn export_types(output_directory: impl AsRef<Path>) -> Result<(), BindingExp
         RequestId, ErrorCode, RpcError, JsonRpcRequest<EmptyParams>,
         JsonRpcNotification<EventNotification>, JsonRpcSuccess<EmptyParams>, JsonRpcFailure,
         JsonRpcResponse<EmptyParams>, RpcMethod, EmptyParams, AckResult, HelloParams,
-        HelloResult, PingResult, SystemInfoResult, ShutdownParams, ListProjectsParams,
+        HelloResult, PingResult, SystemInfoResult, ShutdownParams, GrantLocalPathsParams, GrantLocalPathsResult, ListProjectsParams,
         ListProjectsResult, GetProjectParams, ProjectResult, CreateProjectParams,
         UpdateProjectParams, ArchiveProjectParams, SetProjectPinnedParams, DeleteProjectParams,
         DeleteResult,

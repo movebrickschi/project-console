@@ -27,6 +27,9 @@ pub enum RpcMethod {
     SystemInfo,
     #[serde(rename = "system.shutdown")]
     SystemShutdown,
+    /// Host-only: push dialog-approved local paths into the daemon allowlist.
+    #[serde(rename = "system.grantLocalPaths")]
+    SystemGrantLocalPaths,
     #[serde(rename = "projects.list")]
     ProjectsList,
     #[serde(rename = "projects.get")]
@@ -196,11 +199,12 @@ pub enum RpcMethod {
 }
 
 impl RpcMethod {
-    pub const ALL: [Self; 87] = [
+    pub const ALL: [Self; 88] = [
         Self::SystemHello,
         Self::SystemPing,
         Self::SystemInfo,
         Self::SystemShutdown,
+        Self::SystemGrantLocalPaths,
         Self::ProjectsList,
         Self::ProjectsGet,
         Self::ProjectsCreate,
@@ -293,6 +297,7 @@ impl RpcMethod {
             Self::SystemPing => "system.ping",
             Self::SystemInfo => "system.info",
             Self::SystemShutdown => "system.shutdown",
+            Self::SystemGrantLocalPaths => "system.grantLocalPaths",
             Self::ProjectsList => "projects.list",
             Self::ProjectsGet => "projects.get",
             Self::ProjectsCreate => "projects.create",
@@ -446,6 +451,27 @@ pub struct SystemInfoResult {
 #[serde(rename_all = "camelCase")]
 pub struct ShutdownParams {
     pub force: bool,
+}
+
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantLocalPathsParams {
+    /// Exact file paths the desktop host approved for local transfer.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Directory prefixes; any path under these is allowed for transfer.
+    #[serde(default)]
+    pub dirs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantLocalPathsResult {
+    /// Normalized file paths retained by the daemon for this process.
+    pub files: Vec<String>,
+    /// Normalized directory prefixes retained by the daemon for this process.
+    pub dirs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { pickLocalImage } from "../api/dialog";
 
 import { api } from "../api/client";
 import { toDaemonError, type DaemonError } from "../api/errors";
@@ -153,10 +153,7 @@ async function loadInfo(): Promise<void> {
 }
 
 async function pickBackground(): Promise<void> {
-  const selected = await openFileDialog({
-    title: "选择终端背景图片",
-    filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }],
-  });
+  const selected = await pickLocalImage("选择终端背景图片");
   if (typeof selected === "string" && selected !== "") {
     terminalBackgroundPath.value = selected;
   }

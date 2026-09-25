@@ -72,10 +72,10 @@ export async function prepareOpenCachePath(fileName: string): Promise<string> {
   return call<string>("prepare_open_cache_path", { fileName });
 }
 
-/** Opens a local file with the OS default app, or `withProgram` if given. */
-export async function openLocalPath(path: string, withProgram?: string): Promise<void> {
+/** Opens a local file with the OS default app, or a previously picked `programId`. */
+export async function openLocalPath(path: string, programId?: string): Promise<void> {
   await call<void>("open_local_path", {
     path,
-    with: withProgram === undefined || withProgram === "" ? null : withProgram,
+    programId: programId === undefined || programId === "" ? null : programId,
   });
 }

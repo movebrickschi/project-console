@@ -9,6 +9,9 @@ use console_proto::{
     RealpathSftpResult, RenameSftpParams, RpcError, RpcMethod, SftpSessionResult,
     SftpTransferResult, UploadSftpFileParams, WriteSftpFileParams, WriteSftpFileResult,
 };
+use std::path::Path;
+
+use crate::local_path::LocalPathAllowlist;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -18,6 +21,7 @@ pub(crate) async fn dispatch(
     method: RpcMethod,
     params: Value,
     manager: &SftpSessionManager,
+    local_paths: &LocalPathAllowlist,
 ) -> Result<Value, RpcError> {
     match method {
         RpcMethod::SftpOpen => {
@@ -78,6 +82,7 @@ pub(crate) async fn dispatch(
         }
         RpcMethod::SftpUpload => {
             let params: UploadSftpFileParams = parse(params)?;
+            require_local_path(local_paths, &params.local_path, "localPath")?;
             let transfer = manager
                 .upload(&params.session_id, &params.local_path, &params.remote_path)
                 .await
@@ -86,6 +91,7 @@ pub(crate) async fn dispatch(
         }
         RpcMethod::SftpDownload => {
             let params: DownloadSftpFileParams = parse(params)?;
+            require_local_path(local_paths, &params.local_path, "localPath")?;
             let transfer = manager
                 .download(&params.session_id, &params.remote_path, &params.local_path)
                 .await
@@ -100,6 +106,7 @@ pub(crate) async fn dispatch(
                         .with_data(json!({ "field": "localPath" })),
                 );
             }
+            require_local_path(local_paths, &params.local_path, "localPath")?;
             let transfer = manager
                 .pack_upload(&params.session_id, &params.local_path, &params.remote_dir)
                 .await
@@ -115,6 +122,7 @@ pub(crate) async fn dispatch(
                 )
                 .with_data(json!({ "field": "localDir" })));
             }
+            require_local_path(local_paths, &params.local_dir, "localDir")?;
             let transfer = manager
                 .pack_download(&params.session_id, &params.remote_path, &params.local_dir)
                 .await
@@ -176,6 +184,17 @@ pub(crate) async fn dispatch(
             "method is not an SFTP RPC",
         )),
     }
+}
+
+
+fn require_local_path(
+    allowlist: &LocalPathAllowlist,
+    path: &str,
+    field: &str,
+) -> Result<(), RpcError> {
+    allowlist.require_allowed(Path::new(path)).map(|_| ()).map_err(|message| {
+        RpcError::new(ErrorCode::Validation, message).with_data(json!({ "field": field }))
+    })
 }
 
 fn parse<T>(params: Value) -> Result<T, RpcError>

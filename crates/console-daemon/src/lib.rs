@@ -10,6 +10,7 @@ mod error;
 mod events;
 mod framing;
 mod instance;
+mod local_path;
 mod logs;
 mod process;
 mod rpc;

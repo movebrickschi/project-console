@@ -655,7 +655,7 @@ export const useSftpStore = defineStore("sftp", () => {
   async function openWithLocal(
     sessionId: SftpSessionId,
     entry: SftpEntry,
-    program?: string,
+    programId?: string,
   ): Promise<boolean> {
     if (entry.isDir) {
       return false;
@@ -688,7 +688,7 @@ export const useSftpStore = defineStore("sftp", () => {
       return false;
     }
     try {
-      await openLocalPath(localPath, program);
+      await openLocalPath(localPath, programId);
     } catch (caught) {
       ui.reportError(toDaemonError(caught), `打开「${entry.name}」失败`);
       return false;

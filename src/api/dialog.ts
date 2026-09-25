@@ -1,14 +1,7 @@
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import { isDesktopHost } from "./client";
-
-function asPathList(selected: string | string[] | null): string[] | null {
-  if (selected === null) {
-    return null;
-  }
-  const paths = (Array.isArray(selected) ? selected : [selected]).filter((path) => path !== "");
-  return paths.length === 0 ? null : paths;
-}
 
 /**
  * Opens the native directory picker.
@@ -52,15 +45,7 @@ export async function pickExecutable(defaultPath?: string): Promise<string | nul
  * Returns `null` when the user cancels or the page is not in the desktop host.
  */
 export async function pickFiles(title?: string): Promise<string[] | null> {
-  if (!isDesktopHost()) {
-    return null;
-  }
-  const selected = await open({
-    directory: false,
-    multiple: true,
-    title: title ?? "选择要发送的文件",
-  });
-  return asPathList(selected);
+  return pickLocalFiles(title ?? "选择要发送的文件");
 }
 
 /**
@@ -70,14 +55,69 @@ export async function pickFiles(title?: string): Promise<string[] | null> {
  * sanitized remote names.
  */
 export async function pickSaveDirectory(defaultPath?: string): Promise<string | null> {
+  return pickLocalDirectory("选择保存位置", defaultPath);
+}
+
+export interface LocalProgramRef {
+  id: string;
+  name: string;
+}
+
+/** Native multi-file picker hosted in Rust; paths are session-allowlisted. */
+export async function pickLocalFiles(title?: string): Promise<string[] | null> {
   if (!isDesktopHost()) {
     return null;
   }
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    title: "选择保存位置",
-    ...(defaultPath === undefined || defaultPath === "" ? {} : { defaultPath }),
+  return await invoke<string[] | null>("pick_local_files", {
+    title: title ?? null,
   });
-  return typeof selected === "string" ? selected : null;
 }
+
+/** Native directory picker hosted in Rust; folder is an allowed prefix. */
+export async function pickLocalDirectory(
+  title?: string,
+  defaultPath?: string,
+): Promise<string | null> {
+  if (!isDesktopHost()) {
+    return null;
+  }
+  return await invoke<string | null>("pick_local_directory", {
+    title: title ?? null,
+    defaultPath: defaultPath === undefined || defaultPath === "" ? null : defaultPath,
+  });
+}
+
+/** Native save-file picker hosted in Rust; destination is session-allowlisted. */
+export async function pickSaveFile(
+  title?: string,
+  defaultPath?: string,
+): Promise<string | null> {
+  if (!isDesktopHost()) {
+    return null;
+  }
+  return await invoke<string | null>("pick_save_file", {
+    title: title ?? null,
+    defaultPath: defaultPath === undefined || defaultPath === "" ? null : defaultPath,
+  });
+}
+
+/** Native executable picker hosted in Rust; returns an opaque program id only. */
+export async function pickLocalProgram(defaultPath?: string): Promise<LocalProgramRef | null> {
+  if (!isDesktopHost()) {
+    return null;
+  }
+  return await invoke<LocalProgramRef | null>("pick_local_program", {
+    defaultPath: defaultPath === undefined || defaultPath === "" ? null : defaultPath,
+  });
+}
+
+/** Native image picker hosted in Rust; used for the terminal backdrop. */
+export async function pickLocalImage(title?: string): Promise<string | null> {
+  if (!isDesktopHost()) {
+    return null;
+  }
+  return await invoke<string | null>("pick_local_image", {
+    title: title ?? null,
+  });
+}
+
