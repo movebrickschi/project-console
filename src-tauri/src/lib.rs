@@ -124,7 +124,9 @@ pub fn run() {
             local_file::append_local_file,
             local_file::join_save_path,
             local_file::prepare_open_cache_path,
-            local_file::open_local_path
+            local_file::open_local_path,
+            local_file::remove_local_file,
+            local_file::filter_known_program_ids
         ])
         .setup(|app| {
             // Drop leftover open-with cache folders from earlier sessions.

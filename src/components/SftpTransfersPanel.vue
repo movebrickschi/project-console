@@ -36,6 +36,8 @@ function stateLabel(transfer: SftpTransfer): string {
       return "进行中";
     case "done":
       return "已完成";
+    case "cancelled":
+      return "已取消";
     default:
       return "失败";
   }
@@ -89,6 +91,14 @@ function progressText(transfer: SftpTransfer): string {
         </div>
         <p class="transfer-detail muted">
           {{ progressText(transfer) }}
+          <button
+            v-if="transfer.state === 'running'"
+            type="button"
+            class="button transfer-cancel"
+            @click="sftp.cancelTransfer(transfer.id)"
+          >
+            取消
+          </button>
         </p>
         <p v-if="transfer.error !== null" class="transfer-error">{{ transfer.error }}</p>
       </li>
@@ -222,5 +232,10 @@ function progressText(transfer: SftpTransfer): string {
   font-size: 11px;
   color: var(--state-error);
   overflow-wrap: anywhere;
+}
+.transfer-cancel {
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  font-size: 12px;
 }
 </style>

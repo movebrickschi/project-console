@@ -161,6 +161,16 @@ async function pickBackground(): Promise<void> {
 
 async function save(): Promise<void> {
   if (!isValid.value) {
+    const firstKey = Object.keys(errors.value)[0];
+    const message = firstKey === undefined ? "请修正标红的设置项" : errors.value[firstKey];
+    ui.notify("error", "设置未保存", message);
+    window.setTimeout(() => {
+      const invalid = document.querySelector<HTMLElement>(
+        '.panel [aria-invalid="true"], .panel .field-error',
+      );
+      invalid?.focus?.();
+      invalid?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    }, 0);
     return;
   }
   saveError.value = null;

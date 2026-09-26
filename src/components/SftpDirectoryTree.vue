@@ -71,7 +71,7 @@ function openFile(): void {
     browse.value.entries.find((item) => item.path === props.path) ??
     childrenOfParent()?.find((item) => item.path === props.path);
   if (entry !== undefined) {
-    void sftp.openFile(props.sessionId, entry);
+    void sftp.openEntry(props.sessionId, entry);
   }
 }
 

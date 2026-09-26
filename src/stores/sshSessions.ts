@@ -82,12 +82,26 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     },
   });
 
+  /** Single-flight so concurrent open/refresh share one subscribe RPC. */
+  let subscribeFlight: Promise<void> | null = null;
+
   async function ensureSubscribed(): Promise<void> {
     if (subscriptionId.value !== null) {
       return;
     }
-    const result = await api.subscribe({ topics: ["ssh"], runIds: [] });
-    subscriptionId.value = result.subscriptionId;
+    if (subscribeFlight !== null) {
+      await subscribeFlight;
+      return;
+    }
+    subscribeFlight = (async () => {
+      const result = await api.subscribe({ topics: ["ssh"], runIds: [] });
+      subscriptionId.value = result.subscriptionId;
+    })();
+    try {
+      await subscribeFlight;
+    } finally {
+      subscribeFlight = null;
+    }
   }
 
   /** Reloads the authoritative session list from the daemon. */
@@ -200,6 +214,8 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
   /** Closes a session (disconnecting it when still active) and drops its tab. */
   async function close(sessionId: SshSessionId): Promise<void> {
     const snapshot = sessions.value.find((session) => session.id === sessionId);
+    const wasSelected = workspace.isSelected(`ssh:${sessionId}`);
+    const previousActive = activeSessionId.value;
     dropLocal(sessionId);
     try {
       await api.closeSshSession({ sessionId });
@@ -211,6 +227,10 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
       if (snapshot !== undefined) {
         dismissed.delete(sessionId);
         upsert(snapshot);
+        activeSessionId.value = previousActive === sessionId ? sessionId : previousActive;
+        if (wasSelected) {
+          workspace.select(`ssh:${sessionId}`);
+        }
       }
       ui.reportError(failure, "关闭 SSH 会话失败");
     }
@@ -299,10 +319,7 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
         break;
       }
       case "events.dropped":
-        if (loaded.value) {
-          void refresh();
-          reattachAll();
-        }
+        // Recovery is owned by the sessionEpoch watcher (connection bumps it).
         break;
       default:
         break;

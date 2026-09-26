@@ -214,6 +214,17 @@ pub fn resolve_program(id: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| "unknown program id".to_owned())
 }
 
+/// Returns the subset of `ids` that are still registered in this session.
+pub fn filter_known_program_ids(ids: &[String]) -> Vec<String> {
+    let Ok(guard) = store().lock() else {
+        return Vec::new();
+    };
+    ids.iter()
+        .filter(|id| guard.programs.contains_key(id.trim()))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{approve_dir, approve_file, is_path_allowed, normalize_path};

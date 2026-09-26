@@ -76,17 +76,7 @@ function cancelPathEdit(): void {
 }
 
 function onRowDoubleClick(entry: SftpEntry): void {
-  if (entry.isDir) {
-    void sftp.loadDirectory(props.session.id, entry.path);
-    return;
-  }
-  if (entry.isSymlink) {
-    // 链接可能指向目录也可能指向文件，让后端 realpath 之后按目录试开；
-    // 不是目录时 list 会失败并 toast，符合“未知目标”的语义。
-    void sftp.loadDirectory(props.session.id, entry.path);
-    return;
-  }
-  void sftp.openFile(props.session.id, entry);
+  void sftp.openEntry(props.session.id, entry);
 }
 
 function openMenu(entry: SftpEntry | null, event: MouseEvent): void {

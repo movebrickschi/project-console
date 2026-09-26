@@ -117,17 +117,22 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  let listenersBound = false;
+
   /** Starts the WebView bridge and reads the current status once. */
   async function initialize(): Promise<void> {
     if (initialized.value) {
       return;
     }
-    initialized.value = true;
-    onConnectionStatus(apply);
-    onDaemonEvent(handleEvent);
+    if (!listenersBound) {
+      onConnectionStatus(apply);
+      onDaemonEvent(handleEvent);
+      listenersBound = true;
+    }
     await startDaemonBridge();
     try {
       apply(await fetchConnectionStatus());
+      initialized.value = true;
     } catch (error) {
       ui.reportError(toDaemonError(error), "读取连接状态失败");
     }

@@ -3,4 +3,4 @@
 /**
  * Lifecycle state of an SFTP file transfer.
  */
-export type SftpTransferState = "running" | "done" | "failed";
+export type SftpTransferState = "running" | "done" | "failed" | "cancelled";

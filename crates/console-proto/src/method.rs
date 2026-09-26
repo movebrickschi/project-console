@@ -11,7 +11,7 @@ use crate::{
     HostProcessDetails, HostSecretKind, LogEntry, LogGap, NotifyChannel, NotifyChannelId,
     ProcessWatch, ProcessWatchId, Project, ProjectArchiveFilter, ProjectId, ProjectSort,
     RemotePathEntry, RestartPolicy, Run, RunId, SessionId, Settings, SftpEntry, SftpSessionId,
-    SftpSessionInfo, SftpTransfer, ShellDataChunk, ShellSessionId, ShellSessionInfo, SshAuthMethod,
+    SftpSessionInfo, SftpTransfer, SftpTransferId, ShellDataChunk, ShellSessionId, ShellSessionInfo, SshAuthMethod,
     SshDataChunk, SshSessionId, SshSessionInfo, SubscriptionId, TerminalHistoryEntry,
     TerminalHistoryKind, UtcTimestamp,
 };
@@ -186,6 +186,8 @@ pub enum RpcMethod {
     SftpChmod,
     #[serde(rename = "sftp.quickDelete")]
     SftpQuickDelete,
+    #[serde(rename = "sftp.cancelTransfer")]
+    SftpCancelTransfer,
     #[serde(rename = "sftp.close")]
     SftpClose,
     #[serde(rename = "events.subscribe")]
@@ -199,7 +201,7 @@ pub enum RpcMethod {
 }
 
 impl RpcMethod {
-    pub const ALL: [Self; 88] = [
+    pub const ALL: [Self; 89] = [
         Self::SystemHello,
         Self::SystemPing,
         Self::SystemInfo,
@@ -283,6 +285,7 @@ impl RpcMethod {
         Self::SftpRename,
         Self::SftpChmod,
         Self::SftpQuickDelete,
+        Self::SftpCancelTransfer,
         Self::SftpClose,
         Self::EventsSubscribe,
         Self::EventsUnsubscribe,
@@ -376,6 +379,7 @@ impl RpcMethod {
             Self::SftpRename => "sftp.rename",
             Self::SftpChmod => "sftp.chmod",
             Self::SftpQuickDelete => "sftp.quickDelete",
+            Self::SftpCancelTransfer => "sftp.cancelTransfer",
             Self::SftpClose => "sftp.close",
             Self::EventsSubscribe => "events.subscribe",
             Self::EventsUnsubscribe => "events.unsubscribe",
@@ -1134,6 +1138,12 @@ pub struct ChmodSftpParams {
     pub path: String,
     /// Unix permission bits (`0o644`, `0o755`, …). Type bits are not included.
     pub mode: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelSftpTransferParams {
+    pub transfer_id: SftpTransferId,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]

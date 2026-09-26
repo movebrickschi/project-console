@@ -18,7 +18,12 @@ import { base64ToBytes, bytesToBase64 } from "../utils/base64";
 import { posixJoin, posixParent } from "../utils/posix";
 import { decodeUtf8Text, encodeUtf8Text } from "../utils/textEncoding";
 import { useConnectionStore } from "./connection";
-import { addTextEditor, forgetProgramId } from "../utils/sftpEditors";
+import {
+  addTextEditor,
+  forgetProgramId,
+  preferredTextEditor,
+  setPreferredEditorId,
+} from "../utils/sftpEditors";
 import { useUiStore } from "./ui";
 import { useWorkspaceTabsStore } from "./workspaceTabs";
 
@@ -138,6 +143,16 @@ export const useSftpStore = defineStore("sftp", () => {
   let autoSaveTimer: number | null = null;
   /** Shared in-flight save so concurrent callers await the same write. */
   let saveInFlight: Promise<boolean> | null = null;
+  /** Single-flight for `events.subscribe` so concurrent opens share one RPC. */
+  let subscribeFlight: Promise<void> | null = null;
+  /** Per-session directory list generation; stale responses are ignored. */
+  const loadGenerations = new Map<SftpSessionId, number>();
+  /** Sidecar retain counts from SSH file panes. */
+  const sidecarRetain = new Map<SftpSessionId, number>();
+  /** In-flight local-open kickoffs keyed by session+path. */
+  const openLocalFlight = new Map<string, Promise<boolean>>();
+  /** In-flight upload kickoffs keyed by session+remote path. */
+  const uploadFlight = new Map<string, Promise<void>>();
 
   const activeSession = computed(
     () => sessions.value.find((session) => session.id === activeSessionId.value) ?? null,
@@ -195,8 +210,19 @@ export const useSftpStore = defineStore("sftp", () => {
     if (subscriptionId.value !== null) {
       return;
     }
-    const result = await api.subscribe({ topics: ["sftp"], runIds: [] });
-    subscriptionId.value = result.subscriptionId;
+    if (subscribeFlight !== null) {
+      await subscribeFlight;
+      return;
+    }
+    subscribeFlight = (async () => {
+      const result = await api.subscribe({ topics: ["sftp"], runIds: [] });
+      subscriptionId.value = result.subscriptionId;
+    })();
+    try {
+      await subscribeFlight;
+    } finally {
+      subscribeFlight = null;
+    }
   }
 
   /** Reloads the authoritative session list from the daemon. */
@@ -251,10 +277,18 @@ export const useSftpStore = defineStore("sftp", () => {
     return sessions.value.find((session) => session.hostId === hostId && isActive(session)) ?? null;
   }
 
+  function shouldFollowPath(sessionId: SftpSessionId, path: string, follow?: boolean): boolean {
+    if (follow === true) {
+      return true;
+    }
+    const current = browseOf(sessionId).currentPath;
+    return current === "" || current === path;
+  }
+
   async function openForHost(
     hostId: HostId,
     initialPath?: string | null,
-    options?: { activate?: boolean; force?: boolean },
+    options?: { activate?: boolean; force?: boolean; follow?: boolean },
   ): Promise<SftpSessionInfo> {
     const activate = options?.activate !== false;
     await ensureSubscribed();
@@ -271,10 +305,12 @@ export const useSftpStore = defineStore("sftp", () => {
         }
       }
       if (typeof initialPath === "string" && initialPath !== "") {
-        if (existing.state === "connected") {
-          void loadDirectory(existing.id, initialPath);
-        } else {
-          pendingInitialPaths.set(existing.id, initialPath);
+        if (shouldFollowPath(existing.id, initialPath, options?.follow)) {
+          if (existing.state === "connected") {
+            void loadDirectory(existing.id, initialPath);
+          } else {
+            pendingInitialPaths.set(existing.id, initialPath);
+          }
         }
       }
       loaded.value = true;
@@ -309,6 +345,8 @@ export const useSftpStore = defineStore("sftp", () => {
   function dropLocal(sessionId: SftpSessionId): void {
     dismissed.add(sessionId);
     sidecarIds.delete(sessionId);
+    sidecarRetain.delete(sessionId);
+    loadGenerations.delete(sessionId);
     if (tabbedIds.value.has(sessionId)) {
       const next = new Set(tabbedIds.value);
       next.delete(sessionId);
@@ -325,6 +363,35 @@ export const useSftpStore = defineStore("sftp", () => {
     if (activeSessionId.value === sessionId) {
       activeSessionId.value = tabSessions.value.at(-1)?.id ?? sessions.value.at(-1)?.id ?? null;
     }
+  }
+
+  function retainSidecar(sessionId: SftpSessionId): void {
+    sidecarRetain.set(sessionId, (sidecarRetain.get(sessionId) ?? 0) + 1);
+  }
+
+  async function releaseSidecar(sessionId: SftpSessionId): Promise<void> {
+    const current = sidecarRetain.get(sessionId) ?? 0;
+    if (current <= 1) {
+      sidecarRetain.delete(sessionId);
+    } else {
+      sidecarRetain.set(sessionId, current - 1);
+      return;
+    }
+    if (sidecarIds.has(sessionId) && !tabbedIds.value.has(sessionId)) {
+      await close(sessionId);
+    }
+  }
+
+  function cloneBrowse(state: SftpBrowseState): SftpBrowseState {
+    return {
+      currentPath: state.currentPath,
+      selectedPath: state.selectedPath,
+      entries: [...state.entries],
+      loading: state.loading,
+      error: state.error,
+      treeChildren: new Map(state.treeChildren),
+      expandedPaths: new Set(state.expandedPaths),
+    };
   }
 
   function rememberedPath(sessionId: SftpSessionId): string | null {
@@ -387,6 +454,24 @@ export const useSftpStore = defineStore("sftp", () => {
   async function close(sessionId: SftpSessionId): Promise<void> {
     const snapshot = sessions.value.find((session) => session.id === sessionId);
     const wasTabbed = isTabbed(sessionId);
+    const browseSnapshot = browsing.get(sessionId);
+    const browseClone = browseSnapshot === undefined ? null : cloneBrowse(browseSnapshot);
+    const wasSelected = workspace.isSelected(`sftp:${sessionId}`);
+    const previousActive = activeSessionId.value;
+
+    if (editor.value?.sessionId === sessionId) {
+      const writable =
+        snapshot !== undefined &&
+        (snapshot.state === "connected" || snapshot.state === "connecting");
+      if (writable) {
+        const closed = await closeEditor();
+        if (!closed) {
+          // Keep the tab and dirty buffer; operator can discard from the editor.
+          return;
+        }
+      }
+    }
+
     dropLocal(sessionId);
     try {
       await api.closeSftpSession({ sessionId });
@@ -402,6 +487,13 @@ export const useSftpStore = defineStore("sftp", () => {
           markTabbed(sessionId);
         } else {
           markSidecar(sessionId);
+        }
+        if (browseClone !== null) {
+          browsing.set(sessionId, browseClone);
+        }
+        activeSessionId.value = previousActive === sessionId ? sessionId : previousActive;
+        if (wasSelected) {
+          workspace.select(`sftp:${sessionId}`);
         }
       }
       ui.reportError(failure, "关闭文件管理会话失败");
@@ -420,9 +512,14 @@ export const useSftpStore = defineStore("sftp", () => {
     fallbackPath?: string,
   ): Promise<void> {
     const browse = browseOf(sessionId);
+    const generation = (loadGenerations.get(sessionId) ?? 0) + 1;
+    loadGenerations.set(sessionId, generation);
     browse.loading = true;
     try {
       const result = await api.listSftpDirectory({ sessionId, path });
+      if (loadGenerations.get(sessionId) !== generation) {
+        return;
+      }
       browse.currentPath = result.path;
       browse.selectedPath = result.path;
       browse.entries = result.entries;
@@ -430,6 +527,9 @@ export const useSftpStore = defineStore("sftp", () => {
       browse.treeChildren.set(result.path, result.entries);
       expandAncestors(sessionId, result.path);
     } catch (caught) {
+      if (loadGenerations.get(sessionId) !== generation) {
+        return;
+      }
       if (fallbackPath !== undefined && fallbackPath !== path) {
         browse.loading = false;
         return loadDirectory(sessionId, fallbackPath);
@@ -442,7 +542,9 @@ export const useSftpStore = defineStore("sftp", () => {
         ui.reportError(failure, `打开目录「${path}」失败`);
       }
     } finally {
-      browse.loading = false;
+      if (loadGenerations.get(sessionId) === generation) {
+        browse.loading = false;
+      }
     }
   }
 
@@ -520,12 +622,24 @@ export const useSftpStore = defineStore("sftp", () => {
     localPath: string,
     remotePath: string,
   ): Promise<void> {
-    try {
-      const result = await api.uploadSftpFile({ sessionId, localPath, remotePath });
-      upsertTransfer(result.transfer);
-    } catch (caught) {
-      ui.reportError(toDaemonError(caught), "发起上传失败");
+    const key = `${sessionId}:${remotePath}`;
+    const existing = uploadFlight.get(key);
+    if (existing !== undefined) {
+      await existing;
+      return;
     }
+    const flight = (async () => {
+      try {
+        const result = await api.uploadSftpFile({ sessionId, localPath, remotePath });
+        upsertTransfer(result.transfer);
+      } catch (caught) {
+        ui.reportError(toDaemonError(caught), "发起上传失败");
+      } finally {
+        uploadFlight.delete(key);
+      }
+    })();
+    uploadFlight.set(key, flight);
+    await flight;
   }
 
   /** 打包上传：本地文件或目录压缩后传到 remoteDir 并在远端解压。 */
@@ -671,6 +785,23 @@ export const useSftpStore = defineStore("sftp", () => {
       ui.notify("error", "用本地程序打开需要桌面应用");
       return false;
     }
+    const flightKey = `${sessionId}:${entry.path}:${programId ?? ""}`;
+    const inflight = openLocalFlight.get(flightKey);
+    if (inflight !== undefined) {
+      return inflight;
+    }
+    const flight = openWithLocalBody(sessionId, entry, programId).finally(() => {
+      openLocalFlight.delete(flightKey);
+    });
+    openLocalFlight.set(flightKey, flight);
+    return flight;
+  }
+
+  async function openWithLocalBody(
+    sessionId: SftpSessionId,
+    entry: SftpEntry,
+    programId?: string,
+  ): Promise<boolean> {
     let localPath: string;
     try {
       localPath = await prepareOpenCachePath(entry.name);
@@ -686,8 +817,12 @@ export const useSftpStore = defineStore("sftp", () => {
       });
       upsertTransfer(result.transfer);
       const finished = await awaitTransfer(result.transfer.id);
-      if (finished.state !== "done") {
+      if (finished.state !== "done" && finished.state !== "cancelled") {
         ui.notify("error", `下载「${entry.name}」失败`, finished.error ?? undefined);
+        return false;
+      }
+      if (finished.state === "cancelled") {
+        ui.notify("info", `已取消下载「${entry.name}」`);
         return false;
       }
     } catch (caught) {
@@ -705,7 +840,8 @@ export const useSftpStore = defineStore("sftp", () => {
         if (program === null) {
           return false;
         }
-        addTextEditor(program.id, program.name);
+        const editor = addTextEditor(program.id, program.name);
+        setPreferredEditorId(editor.id);
         try {
           await openLocalPath(localPath, program.id);
           return true;
@@ -720,6 +856,32 @@ export const useSftpStore = defineStore("sftp", () => {
     return true;
   }
 
+  /**
+   * Shared open path for double-click and the context-menu Open item:
+   * preferred local editor when set, otherwise the built-in online editor.
+   */
+  async function openEntry(sessionId: SftpSessionId, entry: SftpEntry): Promise<void> {
+    if (entry.isDir || entry.isSymlink) {
+      await loadDirectory(sessionId, entry.path);
+      return;
+    }
+    const preferred = preferredTextEditor();
+    if (preferred !== null) {
+      await openWithLocal(sessionId, entry, preferred.programId);
+      return;
+    }
+    await openFile(sessionId, entry);
+  }
+
+  async function cancelTransfer(transferId: SftpTransfer["id"]): Promise<void> {
+    try {
+      const result = await api.cancelSftpTransfer({ transferId });
+      upsertTransfer(result.transfer);
+    } catch (caught) {
+      ui.reportError(toDaemonError(caught), "取消传输失败");
+    }
+  }
+
   function isUnknownProgramId(error: DaemonError): boolean {
     return /unknown program id/i.test(error.message);
   }
@@ -729,7 +891,11 @@ export const useSftpStore = defineStore("sftp", () => {
     timeoutMs: number = TRANSFER_WAIT_TIMEOUT_MS,
   ): Promise<SftpTransfer> {
     const current = transfers.value.find((item) => item.id === transferId);
-    if (current?.state === "done" || current?.state === "failed") {
+    if (
+      current?.state === "done" ||
+      current?.state === "failed" ||
+      current?.state === "cancelled"
+    ) {
       return Promise.resolve(current);
     }
     return new Promise((resolve, reject) => {
@@ -747,11 +913,15 @@ export const useSftpStore = defineStore("sftp", () => {
         transfers,
         (list) => {
           const item = list.find((entry) => entry.id === transferId);
-          if (item?.state === "done" || item?.state === "failed") {
+          if (
+            item?.state === "done" ||
+            item?.state === "failed" ||
+            item?.state === "cancelled"
+          ) {
             finish(() => resolve(item));
           }
         },
-        { deep: true },
+        { deep: true, immediate: true },
       );
       const timer = window.setTimeout(() => {
         finish(() =>
@@ -1005,6 +1175,8 @@ export const useSftpStore = defineStore("sftp", () => {
           ) {
             void refreshDirectory(transfer.sessionId);
           }
+        } else if (transfer.state === "cancelled") {
+          ui.notify("info", `「${transfer.fileName}」${transferVerb(transfer.kind)}已取消`);
         } else if (transfer.state === "failed") {
           ui.notify(
             "error",
@@ -1015,9 +1187,7 @@ export const useSftpStore = defineStore("sftp", () => {
         break;
       }
       case "events.dropped":
-        if (loaded.value) {
-          void refresh();
-        }
+        // Recovery is owned by the sessionEpoch watcher (connection bumps it).
         break;
       default:
         break;
@@ -1074,6 +1244,10 @@ export const useSftpStore = defineStore("sftp", () => {
     renameEntry,
     chmod,
     openWithLocal,
+    openEntry,
+    cancelTransfer,
+    retainSidecar,
+    releaseSidecar,
     clearFinishedTransfers,
     awaitTransfer,
     openFile,

@@ -107,18 +107,24 @@ watch(
   display: grid;
   gap: var(--space-3);
   width: min(460px, 100%);
+  max-height: min(80vh, 640px);
   padding: var(--space-4);
   box-shadow: var(--shadow-lg);
+  overflow: hidden;
 }
 
 .dialog-message {
   font-size: 13px;
   overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: min(50vh, 360px);
 }
 
 .dialog-detail {
   font-size: 12px;
   overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: min(30vh, 200px);
 }
 
 .dialog-actions {

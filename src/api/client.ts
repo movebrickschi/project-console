@@ -8,6 +8,7 @@ import type {
   AttachShellSessionResult,
   AttachSshSessionParams,
   AttachSshSessionResult,
+  CancelSftpTransferParams,
   ChmodSftpParams,
   CloseSftpSessionParams,
   CloseShellSessionParams,
@@ -366,6 +367,8 @@ export const api = {
   chmodSftpEntry: (params: ChmodSftpParams) => rpc<AckResult>("sftp.chmod", params),
   quickDeleteSftpEntry: (params: DeleteSftpEntryParams) =>
     rpc<AckResult>("sftp.quickDelete", params),
+  cancelSftpTransfer: (params: CancelSftpTransferParams) =>
+    rpc<SftpTransferResult>("sftp.cancelTransfer", params),
   closeSftpSession: (params: CloseSftpSessionParams) => rpc<AckResult>("sftp.close", params),
 
   subscribe: (params: SubscribeParams) => rpc<SubscribeResult>("events.subscribe", params),

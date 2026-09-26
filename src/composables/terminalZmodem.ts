@@ -17,6 +17,7 @@ import {
   createLocalFile,
   joinSavePath,
   readLocalFileChunk,
+  removeLocalFile,
   statLocalFile,
 } from "../api/localFile";
 import { formatBytes } from "../utils/format";
@@ -317,24 +318,62 @@ export function useTerminalZmodem(options: TerminalZmodemOptions): TerminalZmode
         return;
       }
       const destination = await joinSavePath(saveDirectory, fileName);
+      const savedName = destination.split(/[/\\]/).pop() ?? fileName;
+      if (savedName !== fileName) {
+        options.notify("info", `「${fileName}」已存在，已另存为「${savedName}」`);
+      }
       await createLocalFile(destination);
       updateProgress({
-        fileName,
+        fileName: savedName,
         fileIndex: finishedFiles + 1,
         fileCount: typeof details.files_remaining === "number" ? details.files_remaining + finishedFiles : 0,
         transferredBytes: 0,
         totalBytes: size,
       });
       let writeChain = Promise.resolve();
-      await offer.accept({
-        on_input: (payload) => {
-          const bytes = asBytes(payload);
-          writeChain = writeChain.then(() => appendLocalFile(destination, bytes));
-          updateProgress({ transferredBytes: offer.get_offset(), totalBytes: size });
-        },
-      });
-      await writeChain;
-      finishedFiles += 1;
+      let writeFailed: unknown = null;
+      try {
+        await offer.accept({
+          on_input: (payload) => {
+            if (cancelled) {
+              return;
+            }
+            const bytes = asBytes(payload);
+            writeChain = writeChain
+              .then(() => {
+                if (cancelled) {
+                  return;
+                }
+                return appendLocalFile(destination, bytes);
+              })
+              .catch((error) => {
+                writeFailed = error;
+                cancelled = true;
+              });
+            updateProgress({ transferredBytes: offer.get_offset(), totalBytes: size });
+          },
+        });
+        await writeChain;
+        if (cancelled || writeFailed !== null) {
+          try {
+            await removeLocalFile(destination);
+          } catch {
+            // Best-effort cleanup of the partial download.
+          }
+          if (writeFailed !== null) {
+            throw writeFailed;
+          }
+          return;
+        }
+        finishedFiles += 1;
+      } catch (error) {
+        try {
+          await removeLocalFile(destination);
+        } catch {
+          // Best-effort cleanup of the partial download.
+        }
+        throw error;
+      }
     }
 
     await current.start();

@@ -12,6 +12,7 @@ type StatusHandler = (status: ConnectionStatus) => void;
 const eventHandlers = new Set<EventHandler>();
 const statusHandlers = new Set<StatusHandler>();
 let bridge: Promise<UnlistenFn[]> | null = null;
+let bridgeUnlisten: UnlistenFn[] | null = null;
 
 /**
  * Starts the single WebView listener pair shared by every store.
@@ -38,13 +39,30 @@ export function startDaemonBridge(): Promise<UnlistenFn[]> {
         handler(event.payload);
       }
     }),
-  ]);
+  ]).then((fns) => {
+    bridgeUnlisten = fns;
+    return fns;
+  });
   return bridge;
 }
 
 /** Drops the bridge and every handler. Used by tests between mounts. */
 export function resetDaemonBridge(): void {
+  const pendingPromise = bridge;
+  const ready = bridgeUnlisten;
+  bridgeUnlisten = null;
   bridge = null;
+  if (ready !== null) {
+    for (const unlisten of ready) {
+      unlisten();
+    }
+  } else if (pendingPromise !== null) {
+    void pendingPromise.then((fns) => {
+      for (const unlisten of fns) {
+        unlisten();
+      }
+    });
+  }
   eventHandlers.clear();
   statusHandlers.clear();
 }

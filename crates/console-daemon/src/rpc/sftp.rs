@@ -2,11 +2,11 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use console_proto::{
-    AckResult, ChmodSftpParams, CloseSftpSessionParams, CreateSftpEntryParams,
-    DeleteSftpEntryParams, DownloadSftpFileParams, EmptyParams, ErrorCode, ListSftpDirectoryParams,
-    ListSftpDirectoryResult, ListSftpSessionsResult, OpenSftpSessionParams, PackDownloadSftpParams,
-    PackUploadSftpParams, ReadSftpFileParams, ReadSftpFileResult, RealpathSftpParams,
-    RealpathSftpResult, RenameSftpParams, RpcError, RpcMethod, SftpSessionResult,
+    AckResult, CancelSftpTransferParams, ChmodSftpParams, CloseSftpSessionParams,
+    CreateSftpEntryParams, DeleteSftpEntryParams, DownloadSftpFileParams, EmptyParams, ErrorCode,
+    ListSftpDirectoryParams, ListSftpDirectoryResult, ListSftpSessionsResult, OpenSftpSessionParams,
+    PackDownloadSftpParams, PackUploadSftpParams, ReadSftpFileParams, ReadSftpFileResult,
+    RealpathSftpParams, RealpathSftpResult, RenameSftpParams, RpcError, RpcMethod, SftpSessionResult,
     SftpTransferResult, UploadSftpFileParams, WriteSftpFileParams, WriteSftpFileResult,
 };
 use std::path::Path;
@@ -174,6 +174,13 @@ pub(crate) async fn dispatch(
                 .map_err(map_error)?;
             serialize(AckResult { accepted: true })
         }
+        RpcMethod::SftpCancelTransfer => {
+            let params: CancelSftpTransferParams = parse(params)?;
+            let transfer = manager
+                .cancel_transfer(&params.transfer_id)
+                .map_err(map_error)?;
+            serialize(SftpTransferResult { transfer })
+        }
         RpcMethod::SftpClose => {
             let params: CloseSftpSessionParams = parse(params)?;
             manager.close(&params.session_id).await.map_err(map_error)?;
@@ -226,6 +233,14 @@ fn map_error(error: SftpError) -> RpcError {
         SftpError::SessionNotFound(session_id) => {
             RpcError::new(ErrorCode::NotFound, "SFTP session was not found")
                 .with_data(json!({ "entity": "sftpSession", "sessionId": session_id }))
+        }
+        SftpError::TransferNotFound(transfer_id) => {
+            RpcError::new(ErrorCode::NotFound, "SFTP transfer was not found")
+                .with_data(json!({ "entity": "sftpTransfer", "transferId": transfer_id }))
+        }
+        SftpError::TransferNotRunning(transfer_id) => {
+            RpcError::new(ErrorCode::Validation, "SFTP transfer is no longer running")
+                .with_data(json!({ "entity": "sftpTransfer", "transferId": transfer_id }))
         }
         SftpError::SessionNotReady(session_id) => {
             RpcError::new(ErrorCode::SftpFailure, "SFTP session is not connected")

@@ -5,6 +5,7 @@ export * from "./AttachShellSessionParams";
 export * from "./AttachShellSessionResult";
 export * from "./AttachSshSessionParams";
 export * from "./AttachSshSessionResult";
+export * from "./CancelSftpTransferParams";
 export * from "./ChmodSftpParams";
 export * from "./ClearTerminalHistoryParams";
 export * from "./CloseSftpSessionParams";

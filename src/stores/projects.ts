@@ -122,12 +122,21 @@ export const useProjectsStore = defineStore("projects", () => {
     }, REFRESH_DEBOUNCE_MS);
   }
 
+  let loadFlight: Promise<void> | null = null;
+
   /** Loads once per mounted view; reconnects reload through the epoch watcher. */
   async function ensureLoaded(): Promise<void> {
-    if (loaded.value || loading.value) {
+    if (loaded.value) {
       return;
     }
-    await refresh();
+    if (loadFlight !== null) {
+      await loadFlight;
+      return;
+    }
+    loadFlight = refresh().finally(() => {
+      loadFlight = null;
+    });
+    await loadFlight;
   }
 
   async function fetchDetail(projectId: ProjectId): Promise<Project | null> {

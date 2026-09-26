@@ -144,3 +144,18 @@ export function preferredTextEditor(): SftpTextEditor | null {
   }
   return listTextEditors().find((item) => item.id === id) ?? null;
 }
+
+/**
+ * Drops remembered editors whose `programId` the desktop host no longer
+ * knows (typical after an app restart). Returns how many were removed.
+ */
+export function pruneUnresolvedProgramIds(knownIds: Iterable<string>): number {
+  const known = new Set(knownIds);
+  const before = listTextEditors();
+  const kept = before.filter((item) => known.has(item.programId));
+  if (kept.length === before.length) {
+    return 0;
+  }
+  persistEditors(kept);
+  return before.length - kept.length;
+}

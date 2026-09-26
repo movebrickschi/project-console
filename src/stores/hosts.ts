@@ -75,11 +75,20 @@ export const useHostsStore = defineStore("hosts", () => {
     }, REFRESH_DEBOUNCE_MS);
   }
 
+  let loadFlight: Promise<void> | null = null;
+
   async function ensureLoaded(): Promise<void> {
-    if (loaded.value || loading.value) {
+    if (loaded.value) {
       return;
     }
-    await refresh();
+    if (loadFlight !== null) {
+      await loadFlight;
+      return;
+    }
+    loadFlight = refresh().finally(() => {
+      loadFlight = null;
+    });
+    await loadFlight;
   }
 
   async function create(params: CreateHostParams): Promise<Host> {

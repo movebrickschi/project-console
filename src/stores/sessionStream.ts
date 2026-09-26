@@ -165,7 +165,12 @@ export function createSessionStream<Session>(
       if (queue.length < MAX_HELD_CHUNKS) {
         queue.push(chunk);
         held.set(chunk.sessionId, queue);
+        return;
       }
+      // Overflow would leave a permanent gap; drop the held buffer and force
+      // another attach so the terminal resyncs from the daemon watermark.
+      held.delete(chunk.sessionId);
+      void attach(chunk.sessionId);
       return;
     }
     writeChunk(chunk);

@@ -18,6 +18,16 @@ const WIDTH_KEY = "pc.files.width";
 /** Dynamic ceiling so the terminal never shrinks below TERMINAL_MIN_WIDTH. */
 const widthBudgetMax = ref<number | null>(null);
 
+/**
+ * The width the operator last chose (drag / reset). Never overwritten by
+ * layout clamping — only `displayWidth` follows the live budget.
+ */
+const userPreferredWidth = ref(FILE_PANE_DEFAULT_WIDTH);
+/** Width actually applied to the pane after budget clamps. */
+const displayWidth = ref(FILE_PANE_DEFAULT_WIDTH);
+const resizing = ref(false);
+let hydrated = false;
+
 function effectiveMaxWidth(): number {
   if (widthBudgetMax.value === null) {
     return FILE_PANE_MAX_WIDTH;
@@ -39,7 +49,11 @@ function readStored(): number {
   try {
     const raw = window.localStorage.getItem(WIDTH_KEY);
     const parsed = raw === null ? Number.NaN : Number.parseInt(raw, 10);
-    return Number.isNaN(parsed) ? FILE_PANE_DEFAULT_WIDTH : clampWidth(parsed);
+    if (Number.isNaN(parsed)) {
+      return FILE_PANE_DEFAULT_WIDTH;
+    }
+    // Persist preference without the live budget — clamp only to hard limits.
+    return Math.min(FILE_PANE_MAX_WIDTH, Math.max(FILE_PANE_MIN_WIDTH, Math.round(parsed)));
   } catch {
     return FILE_PANE_DEFAULT_WIDTH;
   }
@@ -53,9 +67,9 @@ function writeStored(px: number): void {
   }
 }
 
-const expandedWidth = ref(FILE_PANE_DEFAULT_WIDTH);
-const resizing = ref(false);
-let hydrated = false;
+function syncDisplayFromPreferred(): void {
+  displayWidth.value = clampWidth(userPreferredWidth.value);
+}
 
 /**
  * Shared width of the SSH session file tree. Every session pane reads the same
@@ -63,21 +77,26 @@ let hydrated = false;
  */
 export function useSessionFilePaneLayout() {
   if (!hydrated) {
-    expandedWidth.value = readStored();
+    userPreferredWidth.value = readStored();
+    syncDisplayFromPreferred();
     hydrated = true;
   }
 
-  const width = computed(() => expandedWidth.value);
+  const width = computed(() => displayWidth.value);
+  /** Display width ref (also exported as expandedWidth for existing callers). */
+  const expandedWidth = displayWidth;
 
   function resizeTo(px: number): void {
-    expandedWidth.value = clampWidth(px);
+    const next = clampWidth(px);
+    userPreferredWidth.value = next;
+    displayWidth.value = next;
     if (!resizing.value) {
-      writeStored(expandedWidth.value);
+      writeStored(userPreferredWidth.value);
     }
   }
 
   function resizeBy(delta: number): void {
-    resizeTo(expandedWidth.value + delta);
+    resizeTo(displayWidth.value + delta);
   }
 
   function reset(): void {
@@ -90,7 +109,7 @@ export function useSessionFilePaneLayout() {
 
   function endResize(): void {
     resizing.value = false;
-    writeStored(expandedWidth.value);
+    writeStored(userPreferredWidth.value);
   }
 
   const maxWidth = computed(() => Math.max(FILE_PANE_MIN_WIDTH, effectiveMaxWidth()));
@@ -99,29 +118,29 @@ export function useSessionFilePaneLayout() {
    * Caps the file pane from the available main-area width, reserving the
    * monitor column and a minimum terminal width. Returns whether the pane
    * should collapse because the budget is below FILE_PANE_MIN_WIDTH.
+   *
+   * Clamping updates the *display* width only — the operator's preferred
+   * width stays intact so restoring space (or collapsing the monitor) can
+   * grow the pane back.
    */
   function applyWidthBudget(availableMainPx: number, monitorExpanded: boolean): boolean {
     const monitor = monitorExpanded ? MONITOR_EXPANDED_WIDTH : MONITOR_COLLAPSED_WIDTH;
     const budget = availableMainPx - monitor - TERMINAL_MIN_WIDTH;
     widthBudgetMax.value = budget;
     if (budget >= FILE_PANE_MIN_WIDTH) {
-      const next = clampWidth(expandedWidth.value);
-      if (next !== expandedWidth.value) {
-        expandedWidth.value = next;
-        if (!resizing.value) {
-          writeStored(expandedWidth.value);
-        }
-      }
+      syncDisplayFromPreferred();
     }
     return budget < FILE_PANE_MIN_WIDTH;
   }
 
   function clearWidthBudget(): void {
     widthBudgetMax.value = null;
+    syncDisplayFromPreferred();
   }
 
   return {
     expandedWidth,
+    userPreferredWidth,
     resizing,
     width,
     maxWidth,
@@ -139,6 +158,7 @@ export function useSessionFilePaneLayout() {
 export function resetSessionFilePaneLayout(): void {
   hydrated = false;
   resizing.value = false;
-  expandedWidth.value = FILE_PANE_DEFAULT_WIDTH;
+  userPreferredWidth.value = FILE_PANE_DEFAULT_WIDTH;
+  displayWidth.value = FILE_PANE_DEFAULT_WIDTH;
   widthBudgetMax.value = null;
 }

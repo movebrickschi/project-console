@@ -58,12 +58,25 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     },
   });
 
+  let subscribeFlight: Promise<void> | null = null;
+
   async function ensureSubscribed(): Promise<void> {
     if (subscriptionId.value !== null) {
       return;
     }
-    const result = await api.subscribe({ topics: ["shell"], runIds: [] });
-    subscriptionId.value = result.subscriptionId;
+    if (subscribeFlight !== null) {
+      await subscribeFlight;
+      return;
+    }
+    subscribeFlight = (async () => {
+      const result = await api.subscribe({ topics: ["shell"], runIds: [] });
+      subscriptionId.value = result.subscriptionId;
+    })();
+    try {
+      await subscribeFlight;
+    } finally {
+      subscribeFlight = null;
+    }
   }
 
   async function refresh(): Promise<void> {
@@ -161,6 +174,8 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
 
   async function close(sessionId: ShellSessionId): Promise<void> {
     const snapshot = sessions.value.find((session) => session.id === sessionId);
+    const wasSelected = workspace.isSelected(`shell:${sessionId}`);
+    const previousActive = activeSessionId.value;
     dropLocal(sessionId);
     try {
       await api.closeShellSession({ sessionId });
@@ -172,6 +187,10 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
       if (snapshot !== undefined) {
         dismissed.delete(sessionId);
         upsert(snapshot);
+        activeSessionId.value = previousActive === sessionId ? sessionId : previousActive;
+        if (wasSelected) {
+          workspace.select(`shell:${sessionId}`);
+        }
       }
       ui.reportError(failure, "关闭本地控制台失败");
     }
@@ -251,10 +270,7 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
         break;
       }
       case "events.dropped":
-        if (loaded.value) {
-          void refresh();
-          reattachAll();
-        }
+        // Recovery is owned by the sessionEpoch watcher (connection bumps it).
         break;
       default:
         break;

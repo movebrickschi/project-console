@@ -421,6 +421,27 @@ fn unique_path(directory: &Path, file_name: &str) -> PathBuf {
     directory.join(format!("{stem}-{}", std::process::id()))
 }
 
+
+
+/// Deletes an allowlisted local file. Used to discard partial ZMODEM downloads.
+#[tauri::command]
+pub fn remove_local_file(path: String) -> Result<(), String> {
+    let path = path_allowlist::require_allowed(Path::new(&path))?;
+    if path.is_dir() {
+        return Err("refusing to remove a directory".to_owned());
+    }
+    if path.exists() {
+        fs::remove_file(&path).map_err(|error| format!("cannot remove file: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Returns program ids that are still registered in this desktop session.
+#[tauri::command]
+pub fn filter_known_program_ids(program_ids: Vec<String>) -> Result<Vec<String>, String> {
+    Ok(path_allowlist::filter_known_program_ids(&program_ids))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{sanitize_file_name, unique_path};

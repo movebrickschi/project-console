@@ -21,6 +21,9 @@ describe("sessionFilePane width budget", () => {
     const available = TERMINAL_MIN_WIDTH + MONITOR_EXPANDED_WIDTH + 200;
     expect(layout.applyWidthBudget(available, true)).toBe(false);
     expect(layout.width.value).toBe(200);
+    // Preference stays at what the operator chose; only display is clamped.
+    expect(layout.userPreferredWidth.value).toBe(400);
+    expect(window.localStorage.getItem("pc.files.width")).toBe("400");
   });
 
   it("signals collapse when budget drops below the minimum pane width", () => {
@@ -28,5 +31,18 @@ describe("sessionFilePane width budget", () => {
     const available = TERMINAL_MIN_WIDTH + MONITOR_EXPANDED_WIDTH + (FILE_PANE_MIN_WIDTH - 20);
     expect(layout.applyWidthBudget(available, true)).toBe(true);
     expect(layout.width.value).toBe(FILE_PANE_DEFAULT_WIDTH);
+    expect(layout.userPreferredWidth.value).toBe(FILE_PANE_DEFAULT_WIDTH);
+  });
+
+  it("restores the preferred width when the budget grows again", () => {
+    const layout = useSessionFilePaneLayout();
+    layout.resizeTo(400);
+    const tight = TERMINAL_MIN_WIDTH + MONITOR_EXPANDED_WIDTH + 200;
+    layout.applyWidthBudget(tight, true);
+    expect(layout.width.value).toBe(200);
+    const roomy = TERMINAL_MIN_WIDTH + MONITOR_EXPANDED_WIDTH + 500;
+    expect(layout.applyWidthBudget(roomy, true)).toBe(false);
+    expect(layout.width.value).toBe(400);
+    expect(window.localStorage.getItem("pc.files.width")).toBe("400");
   });
 });

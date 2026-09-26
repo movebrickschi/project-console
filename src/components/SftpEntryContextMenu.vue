@@ -101,16 +101,7 @@ function menuOpen(): void {
   if (entry === null) {
     return;
   }
-  if (entry.isDir || entry.isSymlink) {
-    void sftp.loadDirectory(props.session.id, entry.path);
-    return;
-  }
-  const preferred = editors.value.find((item) => item.id === preferredId.value);
-  if (preferred !== undefined) {
-    void sftp.openWithLocal(props.session.id, entry, preferred.programId);
-    return;
-  }
-  void sftp.openFile(props.session.id, entry);
+  void sftp.openEntry(props.session.id, entry);
 }
 
 function menuOpenBuiltin(): void {
@@ -138,6 +129,10 @@ async function menuOpenWithProgram(): Promise<void> {
   if (program === null) {
     return;
   }
+  const editor = addTextEditor(program.id, program.name);
+  setPreferredEditorId(editor.id);
+  preferredId.value = editor.id;
+  editors.value = listTextEditors();
   void sftp.openWithLocal(props.session.id, entry, program.id);
 }
 

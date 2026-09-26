@@ -10,7 +10,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
     time::Duration,
 };
 
@@ -68,6 +71,10 @@ pub(crate) enum SftpError {
     HostNotFound(HostId),
     #[error("SFTP session was not found")]
     SessionNotFound(SftpSessionId),
+    #[error("SFTP transfer was not found")]
+    TransferNotFound(SftpTransferId),
+    #[error("SFTP transfer is no longer running")]
+    TransferNotRunning(SftpTransferId),
     #[error("SFTP session is not connected")]
     SessionNotReady(SftpSessionId),
     #[error("no password is stored for this host")]
@@ -134,8 +141,14 @@ struct SessionEntry {
     task: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
+struct RunningTransfer {
+    cancel: Arc<AtomicBool>,
+    snapshot: Mutex<SftpTransfer>,
+}
+
 struct ManagerInner {
     sessions: Mutex<HashMap<SftpSessionId, SessionEntry>>,
+    transfers: Mutex<HashMap<SftpTransferId, Arc<RunningTransfer>>>,
     hosts: HostRepository,
     known_hosts: SshKnownHostRepository,
     secrets: HostSecretStore,
@@ -158,6 +171,7 @@ impl SftpSessionManager {
         Self {
             inner: Arc::new(ManagerInner {
                 sessions: Mutex::new(HashMap::new()),
+                transfers: Mutex::new(HashMap::new()),
                 hosts,
                 known_hosts,
                 secrets,
@@ -765,33 +779,81 @@ impl SftpSessionManager {
         Ok((link, home))
     }
 
+    /// Requests cancellation of a running transfer. Returns the latest snapshot.
+    pub(crate) fn cancel_transfer(
+        &self,
+        transfer_id: &SftpTransferId,
+    ) -> SftpOpResult<SftpTransfer> {
+        let running = {
+            let guard = lock(&self.inner.transfers);
+            guard.get(transfer_id).cloned()
+        };
+        let Some(running) = running else {
+            return Err(SftpError::TransferNotFound(transfer_id.clone()));
+        };
+        let snapshot = lock(&running.snapshot).clone();
+        if snapshot.state != SftpTransferState::Running {
+            return Err(SftpError::TransferNotRunning(transfer_id.clone()));
+        }
+        running.cancel.store(true, Ordering::SeqCst);
+        Ok(snapshot)
+    }
+
     /// Runs one transfer to completion on a background task and publishes the
     /// terminal state as a final `sftp.transfer_changed` event.
-    fn spawn_transfer(&self, link: Arc<SftpLink>, mut transfer: SftpTransfer) {
+    fn spawn_transfer(&self, link: Arc<SftpLink>, transfer: SftpTransfer) {
         let events = self.inner.events.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(RunningTransfer {
+            cancel: Arc::clone(&cancel),
+            snapshot: Mutex::new(transfer.clone()),
+        });
+        lock(&self.inner.transfers).insert(transfer.id.clone(), Arc::clone(&running));
         events.publish(DomainEvent::SftpTransferChanged {
             transfer: transfer.clone(),
         });
+        let transfers = Arc::clone(&self.inner);
+        let transfer_id = transfer.id.clone();
         tokio::spawn(async move {
+            let mut transfer = transfer;
             let result = match transfer.kind {
-                SftpTransferKind::Upload => run_upload(&link, &mut transfer, &events).await,
-                SftpTransferKind::Download => run_download(&link, &mut transfer, &events).await,
+                SftpTransferKind::Upload => {
+                    run_upload(&link, &mut transfer, &events, &cancel).await
+                }
+                SftpTransferKind::Download => {
+                    run_download(&link, &mut transfer, &events, &cancel).await
+                }
                 SftpTransferKind::PackUpload => {
-                    run_pack_upload(&link, &mut transfer, &events).await
+                    run_pack_upload(&link, &mut transfer, &events, &cancel).await
                 }
                 SftpTransferKind::PackDownload => {
-                    run_pack_download(&link, &mut transfer, &events).await
+                    run_pack_download(&link, &mut transfer, &events, &cancel).await
                 }
             };
+            let cancelled = cancel.load(Ordering::SeqCst);
             match result {
                 Ok(()) => transfer.state = SftpTransferState::Done,
+                Err(reason) if cancelled || reason == "cancelled" => {
+                    transfer.state = SftpTransferState::Cancelled;
+                    transfer.error = None;
+                }
                 Err(reason) => {
                     transfer.state = SftpTransferState::Failed;
                     transfer.error = Some(reason);
                 }
             }
+            *lock(&running.snapshot) = transfer.clone();
+            lock(&transfers.transfers).remove(&transfer_id);
             events.publish(DomainEvent::SftpTransferChanged { transfer });
         });
+    }
+}
+
+fn transfer_cancelled(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        Err("cancelled".to_owned())
+    } else {
+        Ok(())
     }
 }
 
@@ -916,12 +978,14 @@ async fn run_upload(
     link: &SftpLink,
     transfer: &mut SftpTransfer,
     events: &DomainEventBus,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let temporary = temporary_sibling(&transfer.remote_path);
-    if let Err(error) = stream_upload(link, transfer, events, &temporary).await {
+    if let Err(error) = stream_upload(link, transfer, events, &temporary, cancel).await {
         let _ = remote_remove(link, &temporary).await;
         return Err(error);
     }
+    transfer_cancelled(cancel)?;
     rename_into_place(&link.sftp, &temporary, &transfer.remote_path).await
 }
 
@@ -930,6 +994,7 @@ async fn stream_upload(
     transfer: &mut SftpTransfer,
     events: &DomainEventBus,
     temporary: &str,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let mut local = tokio::fs::File::open(&transfer.local_path)
         .await
@@ -946,6 +1011,7 @@ async fn stream_upload(
     let mut buffer = vec![0_u8; TRANSFER_CHUNK_BYTES];
     let mut last_event = Instant::now();
     loop {
+        transfer_cancelled(cancel)?;
         let count = local
             .read(&mut buffer)
             .await
@@ -971,6 +1037,20 @@ async fn run_download(
     link: &SftpLink,
     transfer: &mut SftpTransfer,
     events: &DomainEventBus,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let result = stream_download(link, transfer, events, cancel).await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&transfer.local_path).await;
+    }
+    result
+}
+
+async fn stream_download(
+    link: &SftpLink,
+    transfer: &mut SftpTransfer,
+    events: &DomainEventBus,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let mut remote = link
         .sftp
@@ -984,6 +1064,7 @@ async fn run_download(
     let mut buffer = vec![0_u8; TRANSFER_CHUNK_BYTES];
     let mut last_event = Instant::now();
     loop {
+        transfer_cancelled(cancel)?;
         let count = remote
             .read(&mut buffer)
             .await
@@ -998,6 +1079,7 @@ async fn run_download(
         transfer.transferred_bytes += count as u64;
         publish_progress(events, transfer, &mut last_event);
     }
+    transfer_cancelled(cancel)?;
     local
         .flush()
         .await
@@ -1009,6 +1091,7 @@ async fn run_pack_upload(
     link: &SftpLink,
     transfer: &mut SftpTransfer,
     events: &DomainEventBus,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let archive = temp_archive("pc-pack-up")?;
     // Compressing a directory tree is CPU- and disk-bound for as long as it
@@ -1021,6 +1104,7 @@ async fn run_pack_upload(
             .await
             .map_err(|error| format!("packing task failed: {error}"))??
     };
+    transfer_cancelled(cancel)?;
     transfer.total_bytes = Some(packed);
     publish_progress(events, transfer, &mut Instant::now());
 
@@ -1032,7 +1116,8 @@ async fn run_pack_upload(
     packed_transfer.local_path = archive.to_string_lossy().into_owned();
     packed_transfer.remote_path = remote_archive.clone();
     packed_transfer.kind = SftpTransferKind::Upload;
-    let result = run_upload(link, &mut packed_transfer, events).await;
+    transfer_cancelled(cancel)?;
+    let result = run_upload(link, &mut packed_transfer, events, cancel).await;
     transfer.transferred_bytes = packed_transfer.transferred_bytes;
     if let Err(error) = result {
         remove_file_silent(&archive);
@@ -1063,6 +1148,7 @@ async fn run_pack_download(
     link: &SftpLink,
     transfer: &mut SftpTransfer,
     events: &DomainEventBus,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let remote_archive = format!("/tmp/.pc-pack-{}.tar.gz", transfer.id.0);
     let parent = posix_parent(&transfer.remote_path);
@@ -1088,7 +1174,8 @@ async fn run_pack_download(
     packed_transfer.kind = SftpTransferKind::Download;
     packed_transfer.remote_path = remote_archive.clone();
     packed_transfer.local_path = local_archive.to_string_lossy().into_owned();
-    let result = run_download(link, &mut packed_transfer, events).await;
+    transfer_cancelled(cancel)?;
+    let result = run_download(link, &mut packed_transfer, events, cancel).await;
     transfer.transferred_bytes = packed_transfer.transferred_bytes;
     transfer.total_bytes = packed_transfer.total_bytes;
     let _ = remote_remove(link, &remote_archive).await;

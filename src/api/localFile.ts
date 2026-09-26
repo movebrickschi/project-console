@@ -79,3 +79,19 @@ export async function openLocalPath(path: string, programId?: string): Promise<v
     programId: programId === undefined || programId === "" ? null : programId,
   });
 }
+
+/** Removes an allowlisted local file (used to discard partial ZMODEM downloads). */
+export async function removeLocalFile(path: string): Promise<void> {
+  await call<void>("remove_local_file", { path });
+}
+
+/**
+ * Returns the subset of `programIds` that the desktop host can still resolve.
+ * Ids that vanished after a restart are omitted so the UI can drop them.
+ */
+export async function filterKnownProgramIds(programIds: string[]): Promise<string[]> {
+  if (!isDesktopHost() || programIds.length === 0) {
+    return [];
+  }
+  return call<string[]>("filter_known_program_ids", { programIds });
+}

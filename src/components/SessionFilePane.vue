@@ -6,6 +6,8 @@ import type { HostId, SftpEntry } from "../api/generated";
 import {
   FILE_PANE_COLLAPSED_WIDTH,
   FILE_PANE_MIN_WIDTH,
+  MONITOR_EXPANDED_WIDTH,
+  TERMINAL_MIN_WIDTH,
   useSessionFilePaneLayout,
 } from "../composables/sessionFilePane";
 import { useSftpStore } from "../stores/sftp";
@@ -69,11 +71,21 @@ function openEntryMenu(entry: SftpEntry | null, event: MouseEvent): void {
   }
 }
 
+/** True when collapse was forced by the width budget (reversible). */
+const autoCollapsed = ref(false);
+/** Sidecar retain token for this pane instance. */
+const retainedSessionId = ref<string | null>(null);
+
 function toggleCollapsed(): void {
   collapsed.value = !collapsed.value;
+  autoCollapsed.value = false;
   window.localStorage.setItem(COLLAPSED_KEY, collapsed.value ? "1" : "0");
   if (!collapsed.value) {
-    void ensureSession();
+    // Manual expand: re-run the budget so a still-too-narrow layout collapses again.
+    syncWidthBudget();
+    if (!collapsed.value) {
+      void ensureSession();
+    }
   }
 }
 
@@ -132,7 +144,14 @@ async function ensureSession(): Promise<void> {
   }
   opening.value = true;
   try {
-    await sftp.openForHost(props.hostId, props.cwd ?? null, { activate: false });
+    const opened = await sftp.openForHost(props.hostId, props.cwd ?? null, { activate: false });
+    if (retainedSessionId.value !== opened.id) {
+      if (retainedSessionId.value !== null) {
+        void sftp.releaseSidecar(retainedSessionId.value);
+      }
+      sftp.retainSidecar(opened.id);
+      retainedSessionId.value = opened.id;
+    }
   } catch (caught) {
     ui.reportError(toDaemonError(caught), `打开「${props.hostName}」的文件树失败`);
   } finally {
@@ -149,6 +168,15 @@ function monitorExpandedFromWorkspace(workspace: HTMLElement): boolean {
   return !monitor.classList.contains("monitor--collapsed");
 }
 
+function requestMonitorCollapse(workspace: HTMLElement): void {
+  const monitor = workspace.querySelector(".monitor");
+  if (!(monitor instanceof HTMLElement) || monitor.classList.contains("monitor--collapsed")) {
+    return;
+  }
+  const button = monitor.querySelector<HTMLButtonElement>("button.collapse");
+  button?.click();
+}
+
 function syncWidthBudget(): void {
   const workspace = paneEl.value?.parentElement;
   if (workspace === null || workspace === undefined) {
@@ -158,13 +186,24 @@ function syncWidthBudget(): void {
   if (workspace.clientWidth <= 0) {
     return;
   }
-  const shouldCollapse = applyWidthBudget(
-    workspace.clientWidth,
-    monitorExpandedFromWorkspace(workspace),
-  );
-  if (shouldCollapse && !collapsed.value) {
-    collapsed.value = true;
-    window.localStorage.setItem(COLLAPSED_KEY, "1");
+  const monitorExpanded = monitorExpandedFromWorkspace(workspace);
+  const shouldCollapse = applyWidthBudget(workspace.clientWidth, monitorExpanded);
+  if (shouldCollapse) {
+    if (!collapsed.value) {
+      collapsed.value = true;
+      autoCollapsed.value = true;
+      // Do not persist auto-collapse as the operator's preference.
+    }
+    // Still too narrow with the file pane collapsed: collapse the monitor too.
+    const afterFiles = workspace.clientWidth - FILE_PANE_COLLAPSED_WIDTH;
+    if (monitorExpanded && afterFiles < TERMINAL_MIN_WIDTH + MONITOR_EXPANDED_WIDTH) {
+      // Prefer collapsing monitor when terminal + expanded monitor still cannot fit.
+      requestMonitorCollapse(workspace);
+    }
+  } else if (autoCollapsed.value && collapsed.value) {
+    collapsed.value = false;
+    autoCollapsed.value = false;
+    void ensureSession();
   }
 }
 
@@ -196,6 +235,10 @@ onBeforeUnmount(() => {
   monitorObserver?.disconnect();
   monitorObserver = null;
   clearWidthBudget();
+  if (retainedSessionId.value !== null) {
+    void sftp.releaseSidecar(retainedSessionId.value);
+    retainedSessionId.value = null;
+  }
 });
 
 watch(
@@ -205,6 +248,8 @@ watch(
       return;
     }
     if (typeof cwd === "string" && cwd !== "") {
+      // Follow terminal cwd only when the tree is empty / already there;
+      // openForHost enforces that unless `follow: true`.
       void sftp.openForHost(props.hostId, cwd, { activate: false });
     }
   },
@@ -470,6 +515,10 @@ watch(
 }
 
 .crumb {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 9rem;
   flex: none;
   padding: 1px 4px;
   border: 0;

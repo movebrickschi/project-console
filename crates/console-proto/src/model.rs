@@ -377,6 +377,7 @@ pub enum SftpTransferState {
     Running,
     Done,
     Failed,
+    Cancelled,
 }
 
 /// Progress snapshot of one daemon-side SFTP transfer. The daemon streams the

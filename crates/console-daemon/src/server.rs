@@ -1039,6 +1039,7 @@ async fn dispatch_service(request: ParsedRequest, state: &ServerState) -> Dispat
         | RpcMethod::SftpRename
         | RpcMethod::SftpChmod
         | RpcMethod::SftpQuickDelete
+        | RpcMethod::SftpCancelTransfer
         | RpcMethod::SftpClose) => {
             match rpc::sftp::dispatch(method, params, &state.sftp, &state.local_paths).await {
                 Ok(result) => success(id, result),

@@ -130,13 +130,17 @@ watch(
   display: grid;
   gap: var(--space-3);
   width: min(420px, 100%);
+  max-height: min(80vh, 640px);
   padding: var(--space-4);
   box-shadow: var(--shadow-lg);
+  overflow: auto;
 }
 
 .dialog-message {
   font-size: 13px;
   overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: min(40vh, 280px);
 }
 
 .field {

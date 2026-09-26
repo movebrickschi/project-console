@@ -9,6 +9,7 @@ import {
   listTextEditors,
   preferredEditorId,
   preferredTextEditor,
+  pruneUnresolvedProgramIds,
   removeTextEditor,
   setPreferredEditorId,
 } from "./sftpEditors";
@@ -88,3 +89,10 @@ describe("sftpEditors", () => {
     expect(isProgramId("")).toBe(false);
   });
 });
+
+  it("prunes editors whose program ids the host no longer knows", () => {
+    const keep = addTextEditor("prog-keep", "Keep");
+    addTextEditor("prog-gone", "Gone");
+    expect(pruneUnresolvedProgramIds(["prog-keep"])).toBe(1);
+    expect(listTextEditors()).toEqual([keep]);
+  });
