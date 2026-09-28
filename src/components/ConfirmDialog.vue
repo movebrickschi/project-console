@@ -17,6 +17,20 @@ const props = withDefaults(
 
 const emit = defineEmits<{ confirm: []; cancel: [] }>();
 
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusablesIn(root: HTMLElement | null): HTMLElement[] {
+  if (root === null) {
+    return [];
+  }
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+    (el) => !el.hasAttribute("disabled") && el.tabIndex !== -1,
+  );
+}
+
+const dialogRoot = ref<HTMLElement | null>(null);
 const confirmButton = ref<HTMLButtonElement | null>(null);
 const cancelButton = ref<HTMLButtonElement | null>(null);
 
@@ -34,6 +48,26 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.key === "Escape") {
     event.preventDefault();
     emit("cancel");
+    return;
+  }
+  if (event.key !== "Tab") {
+    return;
+  }
+  const items = focusablesIn(dialogRoot.value);
+  if (items.length === 0) {
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey) {
+    if (active === first || (active instanceof Node && !dialogRoot.value?.contains(active))) {
+      event.preventDefault();
+      last?.focus();
+    }
+  } else if (active === last || (active instanceof Node && !dialogRoot.value?.contains(active))) {
+    event.preventDefault();
+    first?.focus();
   }
 }
 
@@ -58,6 +92,7 @@ watch(
   <Transition name="dialog">
     <div v-if="open" class="overlay" @click.self="requestCancel">
       <div
+        ref="dialogRoot"
         class="dialog card"
         role="dialog"
         aria-modal="true"

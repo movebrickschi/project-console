@@ -76,7 +76,6 @@ describe("App shell", () => {
       "运行",
       "主机",
       "本地",
-      "终端",
       "设置",
     ]);
 
@@ -158,7 +157,6 @@ describe("App shell", () => {
       ["runs", "运行正文"],
       ["hosts", "主机正文"],
       ["console", "本地正文"],
-      ["ssh", "终端正文"],
       ["settings", "设置正文"],
       ["projects", "项目正文"],
     ] as const;
@@ -205,7 +203,7 @@ describe("App shell", () => {
       "hosts.list": () => ({ items: [] }),
     });
     const router = testRouter();
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
     await router.isReady();
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router] } });
     await flushPromises();

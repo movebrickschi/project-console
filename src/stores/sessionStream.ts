@@ -58,7 +58,7 @@ export interface SessionStream {
  * more than a healthy session needs; overflowing just means the flush finds a
  * sequence gap and replays from the daemon instead.
  */
-const MAX_HELD_CHUNKS = 512;
+export const MAX_HELD_CHUNKS = 512;
 
 export function createSessionStream<Session>(
   options: SessionStreamOptions<Session>,
@@ -75,6 +75,12 @@ export function createSessionStream<Session>(
    * re-triggered one.
    */
   const held = new Map<string, StreamChunk[]>();
+  /**
+   * Sessions that overflowed the held buffer while an attach was already in
+   * flight. `attach` returns early when `attaching` is set, so overflow must
+   * schedule another round via this flag once the current one finishes.
+   */
+  const pendingResync = new Set<string>();
 
   /**
    * Writes one chunk in order, replaying from the daemon on a sequence gap.
@@ -140,6 +146,10 @@ export function createSessionStream<Session>(
     } finally {
       attaching.delete(sessionId);
       flushHeld(sessionId);
+      if (pendingResync.has(sessionId)) {
+        pendingResync.delete(sessionId);
+        void attach(sessionId);
+      }
     }
   }
 
@@ -167,10 +177,11 @@ export function createSessionStream<Session>(
         held.set(chunk.sessionId, queue);
         return;
       }
-      // Overflow would leave a permanent gap; drop the held buffer and force
-      // another attach so the terminal resyncs from the daemon watermark.
+      // Overflow would leave a permanent gap; drop the held buffer and mark a
+      // pending resync. Calling attach() here is a no-op while attaching is
+      // true; the finally block above drains pendingResync instead.
       held.delete(chunk.sessionId);
-      void attach(chunk.sessionId);
+      pendingResync.add(chunk.sessionId);
       return;
     }
     writeChunk(chunk);
@@ -180,6 +191,7 @@ export function createSessionStream<Session>(
     sinks.delete(sessionId);
     watermarks.delete(sessionId);
     held.delete(sessionId);
+    pendingResync.delete(sessionId);
   }
 
   return {

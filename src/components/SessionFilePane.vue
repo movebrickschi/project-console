@@ -42,6 +42,7 @@ const {
   beginResize,
   endResize,
   applyWidthBudget,
+  retainWidthBudget,
   clearWidthBudget,
 } = useSessionFilePaneLayout();
 let workspaceObserver: ResizeObserver | null = null;
@@ -225,6 +226,7 @@ function bindWorkspaceObservers(): void {
 }
 
 onMounted(() => {
+  retainWidthBudget();
   void sftp.ensureLoaded();
   bindWorkspaceObservers();
 });
@@ -240,6 +242,16 @@ onBeforeUnmount(() => {
     retainedSessionId.value = null;
   }
 });
+
+watch(
+  [() => props.active, collapsed],
+  ([active, isCollapsed]) => {
+    if (active && !isCollapsed) {
+      void ensureSession();
+    }
+  },
+  { immediate: true },
+);
 
 watch(
   () => props.cwd,

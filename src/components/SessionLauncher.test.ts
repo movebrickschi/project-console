@@ -44,16 +44,16 @@ function testRouter(): Router {
   return createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: "/ssh", name: "ssh", component: { template: "<div />" } },
-      { path: "/files", name: "files", component: { template: "<div />" } },
       { path: "/hosts", name: "hosts", component: { template: "<div />" } },
+      { path: "/ssh", name: "ssh", redirect: { name: "hosts" } },
+      { path: "/files", name: "files", redirect: { name: "hosts" } },
     ],
   });
 }
 
 async function mountLauncher(mode: "ssh" | "sftp", router?: Router) {
   const resolved = router ?? testRouter();
-  await resolved.push({ name: mode === "ssh" ? "ssh" : "files" });
+  await resolved.push({ name: "hosts" });
   await resolved.isReady();
   const wrapper = mount(SessionLauncher, {
     props: { mode },
@@ -95,7 +95,7 @@ describe("SessionLauncher", () => {
     await flushPromises();
 
     expect(fixtures.openedSsh).toEqual([{ hostId: "host-1", cols: 120, rows: 30 }]);
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
   });
 
   it("opens an SFTP session from a host row in files mode", async () => {
@@ -106,7 +106,7 @@ describe("SessionLauncher", () => {
     await flushPromises();
 
     expect(fixtures.openedSftp).toEqual([{ hostId: "host-1" }]);
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
   });
 
   it("opens the other session kind from the secondary control", async () => {
@@ -117,6 +117,6 @@ describe("SessionLauncher", () => {
     await flushPromises();
 
     expect(fixtures.openedSftp).toEqual([{ hostId: "host-1" }]);
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
   });
 });

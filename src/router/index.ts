@@ -45,10 +45,9 @@ const routes: RouteRecordRaw[] = [
   {
     path: "/ssh",
     name: "ssh",
-    component: () => import("../views/SshTerminalView.vue"),
-    meta: { title: "终端" },
+    redirect: { name: "hosts" },
   },
-  { path: "/files", name: "files", redirect: { name: "ssh" } },
+  { path: "/files", name: "files", redirect: { name: "hosts" } },
   {
     path: "/settings",
     name: "settings",

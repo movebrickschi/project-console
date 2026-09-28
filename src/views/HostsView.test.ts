@@ -88,7 +88,10 @@ function testRouter(): Router {
 
 async function mountView(router: Router) {
   const wrapper = mount(HostsView, {
-    global: { plugins: [router] },
+    global: {
+      plugins: [router],
+      stubs: { SshWorkspace: { template: '<div class="ssh-workspace-stub" />' } },
+    },
   });
   await flushPromises();
   return wrapper;
@@ -260,7 +263,7 @@ describe("HostsView", () => {
     expect((wrapper.get("#host-secret").element as HTMLInputElement).value).toBe("l0gin pa$$");
   });
 
-  it("opens a session and navigates to the terminal view", async () => {
+  it("opens a session and stays on the hosts workspace", async () => {
     const fixtures = setup([sampleHost()]);
     const router = testRouter();
     const wrapper = await mountView(router);
@@ -273,7 +276,7 @@ describe("HostsView", () => {
 
     expect(fixtures.opened).toHaveLength(1);
     expect(fixtures.opened[0]?.hostId).toBe("host-1");
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
   });
 
   it("forgets a recorded host key from the edit dialog", async () => {

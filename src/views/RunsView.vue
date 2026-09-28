@@ -279,8 +279,8 @@ onMounted(() => void load());
               :aria-current="option.command.id === selectedCommandId"
               @click="selectCommand(option.command.id)"
             >
-              <span class="command-name truncate">{{ option.command.name }}</span>
-              <span class="muted command-project truncate">{{ option.projectName }}</span>
+              <span class="command-name truncate" :title="option.command.name">{{ option.command.name }}</span>
+              <span class="muted command-project truncate" :title="option.projectName">{{ option.projectName }}</span>
               <RunStateBadge :run="option.latest" />
             </button>
           </li>

@@ -147,6 +147,8 @@ export const useSftpStore = defineStore("sftp", () => {
   let subscribeFlight: Promise<void> | null = null;
   /** Per-session directory list generation; stale responses are ignored. */
   const loadGenerations = new Map<SftpSessionId, number>();
+  /** Per-path generation for tree lazy-loads (independent of list loads). */
+  const treeLoadGenerations = new Map<string, number>();
   /** Sidecar retain counts from SSH file panes. */
   const sidecarRetain = new Map<SftpSessionId, number>();
   /** In-flight local-open kickoffs keyed by session+path. */
@@ -257,11 +259,20 @@ export const useSftpStore = defineStore("sftp", () => {
     }
   }
 
+  let loadFlight: Promise<void> | null = null;
+
   async function ensureLoaded(): Promise<void> {
     if (loaded.value) {
       return;
     }
-    await refresh();
+    if (loadFlight !== null) {
+      await loadFlight;
+      return;
+    }
+    loadFlight = refresh().finally(() => {
+      loadFlight = null;
+    });
+    await loadFlight;
   }
 
   /**
@@ -347,6 +358,11 @@ export const useSftpStore = defineStore("sftp", () => {
     sidecarIds.delete(sessionId);
     sidecarRetain.delete(sessionId);
     loadGenerations.delete(sessionId);
+    for (const key of [...treeLoadGenerations.keys()]) {
+      if (key.startsWith(`${sessionId}\0`)) {
+        treeLoadGenerations.delete(key);
+      }
+    }
     if (tabbedIds.value.has(sessionId)) {
       const next = new Set(tabbedIds.value);
       next.delete(sessionId);
@@ -570,11 +586,20 @@ export const useSftpStore = defineStore("sftp", () => {
     if (browse.treeChildren.has(path)) {
       return;
     }
+    const key = `${sessionId}\0${path}`;
+    const generation = (treeLoadGenerations.get(key) ?? 0) + 1;
+    treeLoadGenerations.set(key, generation);
     try {
       const result = await api.listSftpDirectory({ sessionId, path });
+      if (treeLoadGenerations.get(key) !== generation) {
+        return;
+      }
       browse.treeChildren.set(path, result.entries);
       browse.treeChildren.set(result.path, result.entries);
     } catch (caught) {
+      if (treeLoadGenerations.get(key) !== generation) {
+        return;
+      }
       ui.reportError(toDaemonError(caught), `加载目录「${path}」失败`);
     }
   }

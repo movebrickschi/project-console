@@ -72,17 +72,17 @@ const shortcutHint = computed(() => shortcutSummary(shortcuts.settings));
 
 /** Copy/paste bindings belong to a live PTY, not the project or file views. */
 const isTerminalWorkspace = computed(
-  () => route.name === "console" || route.name === "ssh",
+  () => route.name === "console" || route.name === "hosts",
 );
 
 /** The + opens a host (or local shell) session. It does not belong on 项目 / 运行 / 设置. */
-const canAddSession = computed(() => route.name === "console" || route.name === "ssh");
+const canAddSession = computed(() => route.name === "console" || route.name === "hosts");
 
 const stripKind = computed<"local" | "remote">(() => {
   if (route.name === "console") {
     return "local";
   }
-  if (route.name === "ssh") {
+  if (route.name === "hosts") {
     return "remote";
   }
   return workspace.selectedKey?.startsWith("shell:") === true ? "local" : "remote";
@@ -237,8 +237,8 @@ function isTabActive(tab: WorkspaceTab): boolean {
 async function activate(tab: WorkspaceTab): Promise<void> {
   if (tab.kind === "ssh") {
     sshSessions.activate(tab.session.id);
-    if (route.name !== "ssh") {
-      await router.push({ name: "ssh" });
+    if (route.name !== "hosts") {
+      await router.push({ name: "hosts" });
     }
     return;
   }
@@ -250,8 +250,8 @@ async function activate(tab: WorkspaceTab): Promise<void> {
     return;
   }
   sftp.activate(tab.session.id);
-  if (route.name !== "ssh") {
-    await router.push({ name: "ssh" });
+  if (route.name !== "hosts") {
+    await router.push({ name: "hosts" });
   }
 }
 
@@ -428,7 +428,7 @@ async function openSsh(host: Host): Promise<void> {
   closePicker();
   try {
     await sshSessions.open(host);
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
   } catch (caught) {
     ui.reportError(toDaemonError(caught), `连接「${host.name}」失败`);
   } finally {
@@ -444,7 +444,7 @@ async function openSftp(host: Host): Promise<void> {
   closePicker();
   try {
     await sftp.openForHost(host.id);
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
   } catch (caught) {
     ui.reportError(toDaemonError(caught), `打开「${host.name}」的文件管理器失败`);
   } finally {
@@ -497,7 +497,7 @@ async function openFileManager(): Promise<void> {
     ui.reportError(toDaemonError(caught), `打开「${session.hostName}」的文件管理器失败`);
     return;
   }
-  await router.push({ name: "ssh" });
+  await router.push({ name: "hosts" });
 }
 
 async function openTerminalFromFiles(): Promise<void> {
@@ -507,7 +507,7 @@ async function openTerminalFromFiles(): Promise<void> {
   }
   try {
     await sshSessions.openForHost(tab.session.hostId);
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
   } catch (caught) {
     ui.reportError(toDaemonError(caught), `连接「${tab.session.hostName}」失败`);
   }
@@ -540,7 +540,7 @@ function syncSelectionToRoute(): void {
     }
     return;
   }
-  if (route.name !== "ssh") {
+  if (route.name !== "hosts") {
     return;
   }
   const key = workspace.selectedKey;

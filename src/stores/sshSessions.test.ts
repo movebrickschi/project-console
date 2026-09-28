@@ -266,6 +266,38 @@ describe("sshSessions store", () => {
     expect(useUiStore().toasts).toEqual([]);
   });
 
+
+  it("keeps the stream sink live when close fails with a non-NotFound error", async () => {
+    const fixtures = setup();
+    fixtures.host.setHandlers({
+      "ssh.close": () => {
+        throw { code: -32000, message: "daemon busy" };
+      },
+    });
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useSshSessionsStore();
+    await store.ensureLoaded();
+
+    store.noteTitle(SESSION_ID, "root@web: /srv/app");
+    const sink = collectSink(store);
+    await flushPromises();
+
+    await store.close(SESSION_ID);
+    await flushPromises();
+
+    // Tab/session restored; cwd remembered; live bytes still flow without remount.
+    expect(store.sessions).toHaveLength(1);
+    expect(store.sessions[0]?.id).toBe(SESSION_ID);
+    expect(store.cwdOf(SESSION_ID)).toBe("/srv/app");
+    expect(useUiStore().toasts.length).toBeGreaterThan(0);
+
+    fixtures.host.emitEvent(dataEvent(chunk(1, "still-here")));
+    await flushPromises();
+    expect(sink.received()).toContain("still-here");
+    sink.dispose();
+  });
+
   it("remembers the last cwd parsed out of terminal titles", async () => {
     setup();
     const store = useSshSessionsStore();

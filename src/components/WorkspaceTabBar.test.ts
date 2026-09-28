@@ -119,7 +119,7 @@ function testRouter(): Router {
       { path: "/runs", name: "runs", component: { template: "<div />" } },
       { path: "/hosts", name: "hosts", component: { template: "<div />" } },
       { path: "/console", name: "console", component: { template: "<div />" } },
-      { path: "/ssh", name: "ssh", component: { template: "<div />" } },
+      { path: "/ssh", name: "ssh", redirect: { name: "hosts" } },
       { path: "/files", name: "files", component: { template: "<div />" } },
       { path: "/settings", name: "settings", component: { template: "<div />" } },
     ],
@@ -207,7 +207,7 @@ describe("WorkspaceTabBar", () => {
 
   it("shows the plus only on the console and terminal workspaces", async () => {
     setup();
-    for (const name of ["projects", "runs", "hosts", "settings"] as const) {
+    for (const name of ["projects", "runs", "settings"] as const) {
       const router = testRouter();
       await router.push({ name });
       const { wrapper } = await mountBar(router);
@@ -217,7 +217,7 @@ describe("WorkspaceTabBar", () => {
     }
 
     const ssh = testRouter();
-    await ssh.push({ name: "ssh" });
+    await ssh.push({ name: "hosts" });
     const remote = await mountBar(ssh);
     expect(remote.wrapper.find('[aria-label="新建会话"]').exists()).toBe(true);
     remote.wrapper.unmount();
@@ -257,7 +257,7 @@ describe("WorkspaceTabBar", () => {
     await wrapper.get('[role="tab"]').trigger("click");
     await flushPromises();
 
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
     expect(wrapper.get(".workspace-tab").classes()).toContain("workspace-tab--active");
   });
 
@@ -268,7 +268,7 @@ describe("WorkspaceTabBar", () => {
     await wrapper.get('[role="tab"]').trigger("click");
     await flushPromises();
 
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
     expect(wrapper.get(".workspace-tab").classes()).toContain("workspace-tab--active");
   });
 
@@ -347,7 +347,7 @@ describe("WorkspaceTabBar new session picker", () => {
   it("does not offer a local console in the SSH plus menu", async () => {
     setup();
     const router = testRouter();
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
     const { wrapper } = await mountBar(router);
 
     await wrapper.get('[aria-label="新建会话"]').trigger("click");
@@ -359,7 +359,7 @@ describe("WorkspaceTabBar new session picker", () => {
   it("opens an SSH session from the plus menu", async () => {
     const fixtures = setup([], [], [sampleHost()]);
     const router = testRouter();
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
     const { wrapper } = await mountBar(router);
 
     await wrapper.get('[aria-label="新建会话"]').trigger("click");
@@ -373,13 +373,13 @@ describe("WorkspaceTabBar new session picker", () => {
     await flushPromises();
 
     expect(fixtures.openedSsh).toEqual([{ hostId: "host-1", cols: 120, rows: 30 }]);
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
   });
 
   it("opens an SFTP session from the plus menu files action", async () => {
     const fixtures = setup([], [], [sampleHost()]);
     const router = testRouter();
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
     const { wrapper } = await mountBar(router);
 
     await wrapper.get('[aria-label="新建会话"]').trigger("click");
@@ -388,13 +388,13 @@ describe("WorkspaceTabBar new session picker", () => {
     await flushPromises();
 
     expect(fixtures.openedSftp).toEqual([{ hostId: "host-1" }]);
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
   });
 
   it("sends an empty picker to the hosts page", async () => {
     setup();
     const router = testRouter();
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
     const { wrapper } = await mountBar(router);
 
     await wrapper.get('[aria-label="新建会话"]').trigger("click");
@@ -465,7 +465,7 @@ describe("WorkspaceTabBar tab menu", () => {
 
     const sftpOpens = fixtures.host.calls.filter((call) => call.method === "sftp.open");
     expect(sftpOpens).toEqual([{ method: "sftp.open", params: { hostId: "host-1" } }]);
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
   });
 
   it("renames a local console from the tab menu", async () => {
@@ -494,7 +494,7 @@ describe("WorkspaceTabBar tab menu", () => {
     await clickMenuItem(wrapper, "打开终端");
 
     expect(fixtures.openedSsh).toEqual([{ hostId: "host-1", cols: 120, rows: 30 }]);
-    expect(router.currentRoute.value.name).toBe("ssh");
+    expect(router.currentRoute.value.name).toBe("hosts");
   });
 
   it("reconnects a failed file tab in place", async () => {
@@ -532,7 +532,7 @@ describe("WorkspaceTabBar palette", () => {
   it("offers colour schemes on local and SSH strips", async () => {
     setup();
     const sshRouter = testRouter();
-    await sshRouter.push({ name: "ssh" });
+    await sshRouter.push({ name: "hosts" });
     const remote = await mountBar(sshRouter);
     expect(remote.wrapper.get('[aria-label="终端配色"]').attributes("title")).toBe("配色：跟随界面");
     remote.wrapper.unmount();
@@ -567,7 +567,7 @@ describe("WorkspaceTabBar palette", () => {
   it("applies the Linux MOTD scheme from the SSH strip", async () => {
     setup();
     const router = testRouter();
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
     const { wrapper } = await mountBar(router);
 
     await wrapper.get('[aria-label="终端配色"]').trigger("click");
@@ -583,7 +583,7 @@ describe("WorkspaceTabBar palette", () => {
   it("does not copy an SSH scheme onto the local strip", async () => {
     setup();
     const router = testRouter();
-    await router.push({ name: "ssh" });
+    await router.push({ name: "hosts" });
     const remote = await mountBar(router);
     await remote.wrapper.get('[aria-label="终端配色"]').trigger("click");
     await flushPromises();
@@ -617,7 +617,7 @@ describe("WorkspaceTabBar shortcuts", () => {
     document.body.innerHTML = "";
   });
 
-  async function mountTerminalBar(name: "console" | "ssh" = "console") {
+  async function mountTerminalBar(name: "console" | "hosts" = "console") {
     const router = testRouter();
     await router.push({ name });
     return mountBar(router);
@@ -625,7 +625,7 @@ describe("WorkspaceTabBar shortcuts", () => {
 
   it("hides the shortcut entry off the terminal views", async () => {
     setup();
-    for (const name of ["projects", "runs", "hosts", "settings"] as const) {
+    for (const name of ["projects", "runs", "settings"] as const) {
       const router = testRouter();
       await router.push({ name });
       const { wrapper } = await mountBar(router);
@@ -636,7 +636,7 @@ describe("WorkspaceTabBar shortcuts", () => {
 
   it("shows the shortcut entry on the local console and the SSH terminal", async () => {
     setup();
-    for (const name of ["console", "ssh"] as const) {
+    for (const name of ["console", "hosts"] as const) {
       const { wrapper } = await mountTerminalBar(name);
       expect(wrapper.find('[aria-label="终端快捷键"]').exists()).toBe(true);
       wrapper.unmount();

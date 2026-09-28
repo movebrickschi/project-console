@@ -29,14 +29,15 @@ const ui = useUiStore();
 const sidebar = useSidebarStore();
 const route = useRoute();
 
-const workspaceRoute = computed(() => route.name === "console" || route.name === "ssh");
+const workspaceRoute = computed(
+  () => route.name === "console" || route.name === "hosts",
+);
 
 const navigation = [
   { name: "projects", label: "项目", hint: "登记与维护本地项目", icon: "projects" },
   { name: "runs", label: "运行", hint: "查看活动运行与日志", icon: "runs" },
-  { name: "hosts", label: "主机", hint: "登记远程 SSH 主机", icon: "hosts" },
+  { name: "hosts", label: "主机", hint: "远程主机与终端", icon: "hosts" },
   { name: "console", label: "本地", hint: "打开本机 PowerShell", icon: "console" },
-  { name: "ssh", label: "终端", hint: "远程终端与文件会话", icon: "terminal" },
   { name: "settings", label: "设置", hint: "主题、日志与诊断", icon: "settings" },
 ] as const;
 

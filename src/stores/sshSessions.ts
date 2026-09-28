@@ -126,11 +126,20 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     }
   }
 
+  let loadFlight: Promise<void> | null = null;
+
   async function ensureLoaded(): Promise<void> {
     if (loaded.value) {
       return;
     }
-    await refresh();
+    if (loadFlight !== null) {
+      await loadFlight;
+      return;
+    }
+    loadFlight = refresh().finally(() => {
+      loadFlight = null;
+    });
+    await loadFlight;
   }
 
   /**
@@ -198,11 +207,13 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     return lastKnownCwds.get(sessionId) ?? null;
   }
 
-  function dropLocal(sessionId: SshSessionId): void {
+  function dropLocal(sessionId: SshSessionId, options?: { keepStream?: boolean }): void {
     dismissed.add(sessionId);
-    stream.forget(sessionId);
-    lastKnownCwds.delete(sessionId);
-    monitor.forget(sessionId);
+    if (options?.keepStream !== true) {
+      stream.forget(sessionId);
+      lastKnownCwds.delete(sessionId);
+      monitor.forget(sessionId);
+    }
     sessions.value = sessions.value.filter((session) => session.id !== sessionId);
     workspace.forget(`ssh:${sessionId}`);
     if (activeSessionId.value === sessionId) {
@@ -211,26 +222,42 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     }
   }
 
+  function forgetStreamExtras(sessionId: SshSessionId): void {
+    stream.forget(sessionId);
+    lastKnownCwds.delete(sessionId);
+    monitor.forget(sessionId);
+  }
+
   /** Closes a session (disconnecting it when still active) and drops its tab. */
   async function close(sessionId: SshSessionId): Promise<void> {
     const snapshot = sessions.value.find((session) => session.id === sessionId);
     const wasSelected = workspace.isSelected(`ssh:${sessionId}`);
     const previousActive = activeSessionId.value;
-    dropLocal(sessionId);
+    const cwdSnapshot = lastKnownCwds.get(sessionId);
+    // Keep the stream sink/watermark until the RPC confirms close. On failure
+    // the terminal component may still be mounted (or remount with the same
+    // sink registration in tests); forgetting early leaves it permanently deaf.
+    dropLocal(sessionId, { keepStream: true });
     try {
       await api.closeSshSession({ sessionId });
+      forgetStreamExtras(sessionId);
     } catch (caught) {
       const failure = toDaemonError(caught);
       if (isNotFound(failure)) {
+        forgetStreamExtras(sessionId);
         return;
       }
       if (snapshot !== undefined) {
         dismissed.delete(sessionId);
         upsert(snapshot);
+        if (cwdSnapshot !== undefined) {
+          lastKnownCwds.set(sessionId, cwdSnapshot);
+        }
         activeSessionId.value = previousActive === sessionId ? sessionId : previousActive;
         if (wasSelected) {
           workspace.select(`ssh:${sessionId}`);
         }
+        void stream.attach(sessionId);
       }
       ui.reportError(failure, "关闭 SSH 会话失败");
     }

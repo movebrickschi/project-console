@@ -370,7 +370,8 @@ async function move(command: Command, offset: number): Promise<void> {
         <div class="item-head">
           <button
             type="button"
-            class="item-name"
+            class="item-name truncate"
+            :title="command.name"
             :aria-label="`查看 ${command.name} 的日志`"
             @click="emit('inspect', command)"
           >
@@ -467,7 +468,10 @@ async function move(command: Command, offset: number): Promise<void> {
           </div>
         </div>
 
-        <p class="muted mono command-line truncate">
+        <p
+          class="muted mono command-line truncate"
+          :title="`${command.program} ${command.args.join(' ')}`"
+        >
           {{ command.program }} {{ command.args.join(" ") }}
         </p>
         <p class="muted meta">

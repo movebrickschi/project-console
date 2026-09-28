@@ -83,13 +83,13 @@ async function openPrimary(host: Host): Promise<void> {
   try {
     if (props.mode === "ssh") {
       await sshSessions.open(host);
-      if (router.currentRoute.value.name !== "ssh") {
-        await router.push({ name: "ssh" });
+      if (router.currentRoute.value.name !== "hosts") {
+        await router.push({ name: "hosts" });
       }
     } else {
       await sftp.openForHost(host.id);
-      if (router.currentRoute.value.name !== "ssh") {
-        await router.push({ name: "ssh" });
+      if (router.currentRoute.value.name !== "hosts") {
+        await router.push({ name: "hosts" });
       }
     }
   } catch (caught) {
@@ -108,10 +108,10 @@ async function openSecondary(host: Host): Promise<void> {
   try {
     if (props.mode === "ssh") {
       await sftp.openForHost(host.id);
-      await router.push({ name: "ssh" });
+      await router.push({ name: "hosts" });
     } else {
       await sshSessions.open(host);
-      await router.push({ name: "ssh" });
+      await router.push({ name: "hosts" });
     }
   } catch (caught) {
     const action = props.mode === "ssh" ? "打开文件管理" : "连接";

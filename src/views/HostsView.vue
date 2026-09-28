@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
-
 import { api } from "../api/client";
 import { toDaemonError } from "../api/errors";
 import type { CreateHostParams, Host, HostId, ProcessWatch } from "../api/generated";
 import EmptyState from "../components/EmptyState.vue";
+import SshWorkspace from "../components/SshWorkspace.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
 import HostFormDialog from "../components/HostFormDialog.vue";
 import LoadingState from "../components/LoadingState.vue";
@@ -28,8 +27,6 @@ const connection = useConnectionStore();
 const sshSessions = useSshSessionsStore();
 const sftp = useSftpStore();
 const ui = useUiStore();
-const router = useRouter();
-
 const formOpen = ref(false);
 const editing = ref<Host | null>(null);
 const deleting = ref<Host | null>(null);
@@ -42,6 +39,10 @@ const importing = ref(false);
 const exporting = ref(false);
 const pendingImport = ref<CreateHostParams[] | null>(null);
 const pendingSkip = ref(0);
+
+const hasWorkspaceSessions = computed(
+  () => sshSessions.sessions.length > 0 || sftp.tabSessions.length > 0,
+);
 
 const importOpen = computed(() => pendingImport.value !== null);
 const importMessage = computed(() => {
@@ -169,7 +170,6 @@ async function connect(host: Host): Promise<void> {
   connectingId.value = host.id;
   try {
     await sshSessions.open(host);
-    await router.push({ name: "ssh" });
   } catch (caught) {
     ui.reportError(toDaemonError(caught), `连接「${host.name}」失败`);
   } finally {
@@ -185,7 +185,6 @@ async function openFiles(host: Host): Promise<void> {
   openingFilesId.value = host.id;
   try {
     await sftp.openForHost(host.id);
-    await router.push({ name: "ssh" });
   } catch (caught) {
     ui.reportError(toDaemonError(caught), `打开「${host.name}」的文件管理器失败`);
   } finally {
@@ -275,7 +274,11 @@ async function retryLoad(): Promise<void> {
 </script>
 
 <template>
-  <section class="view">
+  <section class="hosts-page">
+    <div
+      class="hosts-registry"
+      :class="{ 'hosts-registry--compact': hasWorkspaceSessions }"
+    >
     <header class="view-header">
       <div>
         <h1>主机</h1>
@@ -430,14 +433,41 @@ async function retryLoad(): Promise<void> {
       @confirm="confirmDelete"
       @cancel="cancelDelete"
     />
+    </div>
+
+    <div class="hosts-workspace">
+      <SshWorkspace />
+    </div>
   </section>
 </template>
 
 <style scoped>
-.view {
+.hosts-page {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+
+.hosts-registry {
   display: grid;
   gap: var(--space-4);
   align-content: start;
+  min-height: 0;
+  padding: var(--space-4);
+  overflow: auto;
+}
+
+.hosts-registry--compact {
+  max-height: min(42vh, 360px);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.hosts-workspace {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--surface-app);
 }
 
 .view-header {

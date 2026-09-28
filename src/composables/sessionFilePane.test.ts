@@ -34,6 +34,22 @@ describe("sessionFilePane width budget", () => {
     expect(layout.userPreferredWidth.value).toBe(FILE_PANE_DEFAULT_WIDTH);
   });
 
+  it("clears the shared width budget only after the last pane unmounts", () => {
+    const first = useSessionFilePaneLayout();
+    const second = useSessionFilePaneLayout();
+    first.resizeTo(400);
+    first.retainWidthBudget();
+    second.retainWidthBudget();
+    first.applyWidthBudget(TERMINAL_MIN_WIDTH + MONITOR_EXPANDED_WIDTH + 200, true);
+    expect(first.width.value).toBe(200);
+    first.clearWidthBudget();
+    // Sibling still holds the budget — display stays clamped.
+    expect(second.width.value).toBe(200);
+    second.clearWidthBudget();
+    // Last pane gone — budget cleared, preferred width restored.
+    expect(second.width.value).toBe(400);
+  });
+
   it("restores the preferred width when the budget grows again", () => {
     const layout = useSessionFilePaneLayout();
     layout.resizeTo(400);

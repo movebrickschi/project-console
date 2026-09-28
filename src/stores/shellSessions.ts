@@ -100,11 +100,20 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     }
   }
 
+  let loadFlight: Promise<void> | null = null;
+
   async function ensureLoaded(): Promise<void> {
     if (loaded.value) {
       return;
     }
-    await refresh();
+    if (loadFlight !== null) {
+      await loadFlight;
+      return;
+    }
+    loadFlight = refresh().finally(() => {
+      loadFlight = null;
+    });
+    await loadFlight;
   }
 
   async function open(cwd?: string | null): Promise<ShellSessionInfo> {
@@ -161,9 +170,11 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     }
   }
 
-  function dropLocal(sessionId: ShellSessionId): void {
+  function dropLocal(sessionId: ShellSessionId, options?: { keepStream?: boolean }): void {
     dismissed.add(sessionId);
-    stream.forget(sessionId);
+    if (options?.keepStream !== true) {
+      stream.forget(sessionId);
+    }
     sessions.value = sessions.value.filter((session) => session.id !== sessionId);
     workspace.forget(`shell:${sessionId}`);
     if (activeSessionId.value === sessionId) {
@@ -172,16 +183,21 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     }
   }
 
+  /** Closes a session (disconnecting it when still active) and drops its tab. */
   async function close(sessionId: ShellSessionId): Promise<void> {
     const snapshot = sessions.value.find((session) => session.id === sessionId);
     const wasSelected = workspace.isSelected(`shell:${sessionId}`);
     const previousActive = activeSessionId.value;
-    dropLocal(sessionId);
+    // Keep the stream sink/watermark until the RPC confirms close so a failed
+    // close can re-attach without leaving the terminal deaf.
+    dropLocal(sessionId, { keepStream: true });
     try {
       await api.closeShellSession({ sessionId });
+      stream.forget(sessionId);
     } catch (caught) {
       const failure = toDaemonError(caught);
       if (isNotFound(failure)) {
+        stream.forget(sessionId);
         return;
       }
       if (snapshot !== undefined) {
@@ -191,6 +207,7 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
         if (wasSelected) {
           workspace.select(`shell:${sessionId}`);
         }
+        void stream.attach(sessionId);
       }
       ui.reportError(failure, "关闭本地控制台失败");
     }

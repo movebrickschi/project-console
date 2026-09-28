@@ -17,6 +17,8 @@ const WIDTH_KEY = "pc.files.width";
 
 /** Dynamic ceiling so the terminal never shrinks below TERMINAL_MIN_WIDTH. */
 const widthBudgetMax = ref<number | null>(null);
+/** Panes currently holding a width budget; clear only when the last one leaves. */
+let widthBudgetUsers = 0;
 
 /**
  * The width the operator last chose (drag / reset). Never overwritten by
@@ -133,7 +135,18 @@ export function useSessionFilePaneLayout() {
     return budget < FILE_PANE_MIN_WIDTH;
   }
 
+  /** Retain the shared budget for this pane instance (call from onMounted). */
+  function retainWidthBudget(): void {
+    widthBudgetUsers += 1;
+  }
+
   function clearWidthBudget(): void {
+    if (widthBudgetUsers > 0) {
+      widthBudgetUsers -= 1;
+    }
+    if (widthBudgetUsers > 0) {
+      return;
+    }
     widthBudgetMax.value = null;
     syncDisplayFromPreferred();
   }
@@ -150,6 +163,7 @@ export function useSessionFilePaneLayout() {
     beginResize,
     endResize,
     applyWidthBudget,
+    retainWidthBudget,
     clearWidthBudget,
   };
 }
@@ -161,4 +175,5 @@ export function resetSessionFilePaneLayout(): void {
   userPreferredWidth.value = FILE_PANE_DEFAULT_WIDTH;
   displayWidth.value = FILE_PANE_DEFAULT_WIDTH;
   widthBudgetMax.value = null;
+  widthBudgetUsers = 0;
 }
