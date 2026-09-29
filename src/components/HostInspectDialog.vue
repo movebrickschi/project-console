@@ -145,12 +145,42 @@ watch(
   { immediate: true },
 );
 
+function requestClose(): void {
+  // Nested confirm overlays own Escape/backdrop; do not dismiss under them.
+  if (killing.value !== null || controlAsk.value !== null || killBusy.value || controlBusy.value) {
+    return;
+  }
+  emit("close");
+}
+
+function onDialogKeydown(event: KeyboardEvent): void {
+  if (!props.open) {
+    return;
+  }
+  if (killing.value !== null || controlAsk.value !== null) {
+    return;
+  }
+  if (event.key !== "Escape") {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  // First Escape clears the search draft; second closes the dialog.
+  if (query.value !== "") {
+    query.value = "";
+    return;
+  }
+  requestClose();
+}
+
 onMounted(() => {
   window.addEventListener("resize", frame.clampInViewport);
+  document.addEventListener("keydown", onDialogKeydown, true);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("resize", frame.clampInViewport);
+  document.removeEventListener("keydown", onDialogKeydown, true);
   stopAutoRefresh();
 });
 
@@ -775,7 +805,7 @@ function filterConnections(
         v-if="open"
         class="overlay"
         :class="{ 'is-resizing': frame.resizing || colResizing }"
-        @click.self="emit('close')"
+        @click.self="requestClose"
       >
         <section
           class="dialog card inspect"
@@ -812,7 +842,7 @@ function filterConnections(
             >
               刷新
             </button>
-            <button type="button" class="icon-close" aria-label="关闭" @click="emit('close')">
+            <button type="button" class="icon-close" aria-label="关闭" @click="requestClose">
               ×
             </button>
           </header>

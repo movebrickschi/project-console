@@ -76,7 +76,7 @@ describe("SshWorkspace", () => {
     const wrapper = await mountView();
 
     expect(wrapper.text()).toContain("还没有远程会话");
-    expect(wrapper.text()).toContain("从上方主机列表点击「连接」或「文件」，会话会显示在这里。");
+    expect(wrapper.text()).toContain("从主机登记列表点击「连接」或「文件」，会话会显示在这里。");
     expect(wrapper.findAll(".terminal-pane")).toHaveLength(0);
   });
 
@@ -101,6 +101,8 @@ describe("SshWorkspace", () => {
     const wrapper = await mountView();
 
     expect(wrapper.text()).toContain("连接失败：认证失败");
+    const reconnect = wrapper.findAll("button").find((button) => button.text() === "连接");
+    expect(reconnect).toBeDefined();
   });
 
   it("shows a file manager when only an SFTP session is open", async () => {

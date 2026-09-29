@@ -148,6 +148,11 @@ function onWindowKeydown(event: KeyboardEvent): void {
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
+    // First Escape clears the query; second closes the find bar.
+    if (findQuery.value !== "") {
+      findQuery.value = "";
+      return;
+    }
     closeFind();
     return;
   }

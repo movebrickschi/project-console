@@ -17,12 +17,26 @@ const shellSessions = useShellSessionsStore();
 const workspace = useWorkspaceTabsStore();
 const ui = useUiStore();
 const opening = ref(false);
+const reconnectingId = ref<string | null>(null);
 
 const hasSessions = computed(() => shellSessions.sessions.length > 0);
 
 onMounted(() => {
   void shellSessions.ensureLoaded();
 });
+
+
+async function reconnectConsole(sessionId: string): Promise<void> {
+  if (reconnectingId.value !== null) {
+    return;
+  }
+  reconnectingId.value = sessionId;
+  try {
+    await shellSessions.reconnect(sessionId);
+  } finally {
+    reconnectingId.value = null;
+  }
+}
 
 async function openConsole(): Promise<void> {
   if (opening.value) {
@@ -59,9 +73,25 @@ async function openConsole(): Promise<void> {
         <div v-show="workspace.isSelected(`shell:${session.id}`)" class="terminal-pane">
           <p v-if="session.state === 'failed'" class="session-notice" role="alert">
             启动失败：{{ session.error ?? "未知原因" }}
+            <button
+              type="button"
+              class="button button--small"
+              :disabled="reconnectingId !== null"
+              @click="reconnectConsole(session.id)"
+            >
+              {{ reconnectingId === session.id ? "连接中…" : "连接" }}
+            </button>
           </p>
           <p v-else-if="session.state === 'closed'" class="session-notice muted">
             控制台已退出。输出仍可回看；关闭标签即可清理。
+            <button
+              type="button"
+              class="button button--small"
+              :disabled="reconnectingId !== null"
+              @click="reconnectConsole(session.id)"
+            >
+              {{ reconnectingId === session.id ? "连接中…" : "连接" }}
+            </button>
           </p>
           <ShellTerminal
             :session="session"
@@ -123,5 +153,9 @@ async function openConsole(): Promise<void> {
 .session-notice.muted {
   background: var(--surface-sunken);
   color: var(--text-muted);
+}
+
+.session-notice .button {
+  margin-left: var(--space-2);
 }
 </style>

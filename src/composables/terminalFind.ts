@@ -135,7 +135,11 @@ export function useTerminalFind(options: {
     if (event.key === "Escape") {
       event.preventDefault();
       if (event.type === "keydown") {
-        closeFind();
+        if (query.value !== "") {
+          query.value = "";
+        } else {
+          closeFind();
+        }
       }
       return false;
     }
@@ -165,6 +169,12 @@ export function useTerminalFind(options: {
     }
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
+      // First Escape clears the query; second closes the find bar.
+      if (query.value !== "") {
+        query.value = "";
+        return;
+      }
       closeFind();
     }
   }
@@ -226,6 +236,10 @@ export function useTerminalFind(options: {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (query.value !== "") {
+        query.value = "";
+        return;
+      }
       closeFind();
       return;
     }

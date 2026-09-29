@@ -12,7 +12,7 @@ import { readLocalImage } from "../api/client";
 import { useTerminalComplete } from "../composables/terminalComplete";
 import { terminalSearchDecorations, useTerminalFind } from "../composables/terminalFind";
 import { useTerminalZmodem } from "../composables/terminalZmodem";
-import { readCssVar, useXtermPalette } from "../composables/xtermPalette";
+import { readCssVar, terminalBackdropHostStyle, useXtermPalette } from "../composables/xtermPalette";
 import { LogColorizeStream } from "../utils/logColorize";
 import { toXtermTheme } from "../utils/terminalPalette";
 import { useSettingsStore } from "../stores/settings";
@@ -63,11 +63,11 @@ const hostStyle = computed(() => {
   if (backgroundUrl.value === null || path === null) {
     return paletteStyle.value;
   }
-  return {
-    ...paletteStyle.value,
-    "--terminal-bg-image": `url("${backgroundUrl.value}")`,
-    "--terminal-bg-veil": String((100 - opacity) / 100),
-  };
+  return terminalBackdropHostStyle(paletteStyle.value, {
+    backgroundUrl: backgroundUrl.value,
+    opacity,
+    paletteBackground: resolvedPalette.value.background,
+  });
 });
 
 async function loadBackground(path: string | null): Promise<void> {
@@ -289,7 +289,8 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   overflow: visible;
-  background: var(--xt-bg, var(--surface-code));
+  /* background-color (not shorthand) so backdrop can keep background-image */
+  background-color: var(--xt-bg, var(--surface-code));
   color: var(--xt-fg, var(--text-default));
 }
 
@@ -311,7 +312,9 @@ onBeforeUnmount(() => {
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--surface-code);
+  z-index: 0;
+  /* longhand + palette colour (not app surface) so scheme matches the veil */
+  background-color: var(--terminal-bg-veil-color, var(--surface-code));
   opacity: var(--terminal-bg-veil, 0.78);
   pointer-events: none;
 }
@@ -342,6 +345,7 @@ onBeforeUnmount(() => {
 
 .terminal-host--backdrop :deep(.xterm-viewport),
 .terminal-host--backdrop :deep(.xterm-screen) {
-  background: transparent !important;
+  /* longhand — shorthand `background` would reset background-image if any */
+  background-color: transparent !important;
 }
 </style>

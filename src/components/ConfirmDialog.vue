@@ -42,15 +42,18 @@ function requestCancel(): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (!props.open || props.busy) {
+  if (!props.open) {
     return;
   }
   if (event.key === "Escape") {
     event.preventDefault();
-    emit("cancel");
+    event.stopPropagation();
+    if (!props.busy) {
+      emit("cancel");
+    }
     return;
   }
-  if (event.key !== "Tab") {
+  if (props.busy || event.key !== "Tab") {
     return;
   }
   const items = focusablesIn(dialogRoot.value);
@@ -71,8 +74,8 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-onMounted(() => window.addEventListener("keydown", onKeydown));
-onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
+onMounted(() => document.addEventListener("keydown", onKeydown, true));
+onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
 
 watch(
   () => props.open,

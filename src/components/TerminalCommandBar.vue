@@ -264,7 +264,7 @@ watch(
   gap: var(--space-2);
   min-width: 0;
   padding: 6px var(--space-3);
-  background: var(--xt-bg, var(--surface-code));
+  background-color: var(--xt-bg, var(--surface-code));
   color: var(--xt-fg, var(--text-default));
 }
 

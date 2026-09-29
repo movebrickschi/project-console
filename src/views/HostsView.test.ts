@@ -15,6 +15,7 @@ import {
   sampleSshSession,
   type FakeHost,
 } from "../test/harness";
+import { useHostsDrawerStore } from "../stores/hostsDrawer";
 import { useUiStore } from "../stores/ui";
 import HostsView from "./HostsView.vue";
 
@@ -88,6 +89,7 @@ function testRouter(): Router {
 
 async function mountView(router: Router) {
   const wrapper = mount(HostsView, {
+    attachTo: document.body,
     global: {
       plugins: [router],
       stubs: { SshWorkspace: { template: '<div class="ssh-workspace-stub" />' } },
@@ -268,6 +270,12 @@ describe("HostsView", () => {
     const router = testRouter();
     const wrapper = await mountView(router);
 
+    expect(wrapper.find(".hosts-table").exists()).toBe(true);
+    expect(wrapper.find(".host-list").exists()).toBe(false);
+    expect(wrapper.text()).toContain("名称");
+    expect(wrapper.text()).toContain("地址");
+    expect(wrapper.find(".hosts-workspace-chrome").exists()).toBe(false);
+
     const connectButton = wrapper
       .findAll("button")
       .find((button) => button.text() === "连接");
@@ -277,6 +285,201 @@ describe("HostsView", () => {
     expect(fixtures.opened).toHaveLength(1);
     expect(fixtures.opened[0]?.hostId).toBe("host-1");
     expect(router.currentRoute.value.name).toBe("hosts");
+    expect(wrapper.find(".hosts-workspace-chrome").exists()).toBe(false);
+    expect(wrapper.find(".hosts-workspace").exists()).toBe(true);
+    expect(wrapper.find(".hosts-registry-page").exists()).toBe(false);
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(false);
+    expect(wrapper.find(".hosts-table").exists()).toBe(false);
+  });
+
+  it("opens the host drawer while a session is active", async () => {
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "ssh.list": () => ({
+        items: [sampleSshSession({ hostId: "host-1", state: "connected" })],
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+
+    expect(wrapper.find(".hosts-workspace-chrome").exists()).toBe(false);
+    expect(wrapper.find(".hosts-workspace").exists()).toBe(true);
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(false);
+    expect(wrapper.find(".hosts-table").exists()).toBe(false);
+
+    useHostsDrawerStore().openDrawer();
+    await flushPromises();
+
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(true);
+    expect(wrapper.find(".hosts-table").exists()).toBe(false);
+    expect(wrapper.find(".host-list").exists()).toBe(true);
+    expect(wrapper.find(".host-row").exists()).toBe(true);
+    expect(wrapper.text()).toContain("连接");
+    expect(wrapper.text()).toContain("示例服务器");
+    expect(wrapper.text()).toContain("主机列表");
+  });
+
+  it("closes the host drawer via backdrop, Escape, and after connect", async () => {
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "ssh.list": () => ({
+        items: [sampleSshSession({ hostId: "host-1", state: "connected" })],
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+
+    const openHosts = () => {
+      useHostsDrawerStore().openDrawer();
+    };
+
+    openHosts();
+    await flushPromises();
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(true);
+
+    await wrapper.find(".hosts-drawer-backdrop").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(false);
+
+    openHosts();
+    await flushPromises();
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(false);
+
+    openHosts();
+    await flushPromises();
+    // Drawer uses compact host-connect button (sibling of 文件), not the wide table actions.
+    const connectBtn = wrapper.find(".host-connect");
+    expect(connectBtn.exists()).toBe(true);
+    expect(connectBtn.text()).toContain("连接");
+    await connectBtn.trigger("click");
+    await flushPromises();
+
+    expect(fixtures.opened).toHaveLength(1);
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(false);
+  });
+
+  it("keeps the drawer open when Escape dismisses a nested confirm dialog", async () => {
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "ssh.list": () => ({
+        items: [sampleSshSession({ hostId: "host-1", state: "connected" })],
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+
+    useHostsDrawerStore().openDrawer();
+    await flushPromises();
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(true);
+
+    const deleteButton = wrapper.findAll("button").find((button) => button.text() === "删除");
+    await deleteButton?.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".overlay").exists()).toBe(true);
+
+    // ConfirmDialog listens on document (capture); dispatch there so it receives Escape.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+
+    expect(wrapper.find(".overlay").exists()).toBe(false);
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(true);
+    expect(useHostsDrawerStore().open).toBe(true);
+  });
+
+  it("clears drawer search on the first Escape before closing", async () => {
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "ssh.list": () => ({
+        items: [sampleSshSession({ hostId: "host-1", state: "connected" })],
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+
+    useHostsDrawerStore().openDrawer();
+    await flushPromises();
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+
+    const search = wrapper.get("#host-search-drawer");
+    await search.setValue("示例");
+    await flushPromises();
+    expect((search.element as HTMLInputElement).value).toBe("示例");
+
+    (search.element as HTMLInputElement).focus();
+    expect(document.activeElement).toBe(search.element);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+
+    expect((search.element as HTMLInputElement).value).toBe("");
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(true);
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(false);
+  });
+
+  it("hides import/export in the compact drawer chrome", async () => {
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "ssh.list": () => ({
+        items: [sampleSshSession({ hostId: "host-1", state: "connected" })],
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+    useHostsDrawerStore().openDrawer();
+    await flushPromises();
+
+    const drawer = wrapper.get(".hosts-drawer");
+    const labels = drawer.findAll("button").map((button) => button.text());
+    expect(labels).not.toContain("导入");
+    expect(labels).not.toContain("导出");
+    expect(labels).not.toContain("导入 JSON");
+    expect(labels).toContain("刷新");
+    expect(labels).toContain("新增");
+  });
+
+  it("hides import in the drawer empty state", async () => {
+    const fixtures = setup([]);
+    fixtures.host.setHandlers({
+      "ssh.list": () => ({
+        items: [sampleSshSession({ hostId: "host-1", state: "connected" })],
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+    useHostsDrawerStore().openDrawer();
+    await flushPromises();
+
+    const drawer = wrapper.get(".hosts-drawer");
+    expect(drawer.text()).toContain("还没有登记主机");
+    expect(drawer.text()).not.toContain("导入 JSON");
+    expect(drawer.text()).not.toContain("也可导入");
+    const labels = drawer.findAll("button").map((button) => button.text());
+    expect(labels).not.toContain("导入");
+    expect(labels).toContain("新增");
+  });
+
+  it("keeps the drawer open when Escape dismisses the host form", async () => {
+    const fixtures = setup([sampleHost()]);
+    fixtures.host.setHandlers({
+      "ssh.list": () => ({
+        items: [sampleSshSession({ hostId: "host-1", state: "connected" })],
+      }),
+    });
+    const wrapper = await mountView(testRouter());
+    useHostsDrawerStore().openDrawer();
+    await flushPromises();
+
+    const addButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "新增");
+    await addButton?.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".overlay").exists()).toBe(true);
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+
+    expect(wrapper.find(".overlay").exists()).toBe(false);
+    expect(wrapper.find(".hosts-drawer").exists()).toBe(true);
   });
 
   it("forgets a recorded host key from the edit dialog", async () => {
@@ -339,6 +542,9 @@ describe("HostsView", () => {
       }),
     });
     const wrapper = await mountView(testRouter());
+
+    useHostsDrawerStore().openDrawer();
+    await flushPromises();
 
     const deleteButton = wrapper
       .findAll("button")

@@ -51,17 +51,20 @@ function requestCancel(): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (!props.open || props.busy) {
+  if (!props.open) {
     return;
   }
   if (event.key === "Escape") {
     event.preventDefault();
-    emit("cancel");
+    event.stopPropagation();
+    if (!props.busy) {
+      requestCancel();
+    }
   }
 }
 
-onMounted(() => window.addEventListener("keydown", onKeydown));
-onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
+onMounted(() => document.addEventListener("keydown", onKeydown, true));
+onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
 
 watch(
   () => [props.open, props.entry] as const,

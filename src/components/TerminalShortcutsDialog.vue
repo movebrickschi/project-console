@@ -15,6 +15,7 @@ function onKeydown(event: KeyboardEvent): void {
     return;
   }
   event.preventDefault();
+  event.stopPropagation();
   emit("close");
 }
 

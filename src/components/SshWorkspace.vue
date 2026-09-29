@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 
 import EmptyState from "./EmptyState.vue";
 import HostMonitorPanel from "./HostMonitorPanel.vue";
@@ -23,10 +23,23 @@ defineOptions({ name: "SshWorkspace" });
 const sshSessions = useSshSessionsStore();
 const sftp = useSftpStore();
 const workspace = useWorkspaceTabsStore();
+const reconnectingId = ref<string | null>(null);
 
 const hasSessions = computed(
   () => sshSessions.sessions.length > 0 || sftp.tabSessions.length > 0,
 );
+
+async function reconnectSsh(sessionId: string): Promise<void> {
+  if (reconnectingId.value !== null) {
+    return;
+  }
+  reconnectingId.value = sessionId;
+  try {
+    await sshSessions.reconnect(sessionId);
+  } finally {
+    reconnectingId.value = null;
+  }
+}
 
 onMounted(() => {
   void sshSessions.ensureLoaded();
@@ -39,7 +52,7 @@ onMounted(() => {
     <EmptyState
       v-if="!hasSessions"
       title="还没有远程会话"
-      description="从上方主机列表点击「连接」或「文件」，会话会显示在这里。"
+      description="从主机登记列表点击「连接」或「文件」，会话会显示在这里。"
     />
 
     <div v-else class="terminal-stage">
@@ -47,9 +60,25 @@ onMounted(() => {
         <div v-show="workspace.isSelected(`ssh:${session.id}`)" class="terminal-pane">
           <p v-if="session.state === 'failed'" class="session-notice" role="alert">
             连接失败：{{ session.error ?? "未知原因" }}
+            <button
+              type="button"
+              class="button button--small"
+              :disabled="reconnectingId !== null"
+              @click="reconnectSsh(session.id)"
+            >
+              {{ reconnectingId === session.id ? "连接中…" : "连接" }}
+            </button>
           </p>
           <p v-else-if="session.state === 'closed'" class="session-notice muted">
             会话已断开。输出仍可回看；关闭标签即可清理。
+            <button
+              type="button"
+              class="button button--small"
+              :disabled="reconnectingId !== null"
+              @click="reconnectSsh(session.id)"
+            >
+              {{ reconnectingId === session.id ? "连接中…" : "连接" }}
+            </button>
           </p>
           <div class="session-workspace">
             <SessionFilePane
@@ -164,5 +193,9 @@ onMounted(() => {
 .session-notice.muted {
   background: var(--surface-sunken);
   color: var(--text-muted);
+}
+
+.session-notice .button {
+  margin-left: var(--space-2);
 }
 </style>

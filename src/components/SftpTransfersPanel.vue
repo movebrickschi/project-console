@@ -95,6 +95,7 @@ function progressText(transfer: SftpTransfer): string {
             v-if="transfer.state === 'running'"
             type="button"
             class="button transfer-cancel"
+            :aria-label="`取消传输「${transfer.fileName}」`"
             @click="sftp.cancelTransfer(transfer.id)"
           >
             取消
@@ -192,6 +193,10 @@ function progressText(transfer: SftpTransfer): string {
 
 .transfer-state[data-state="done"] {
   color: var(--state-running);
+}
+
+.transfer-state[data-state="cancelled"] {
+  color: var(--text-muted);
 }
 
 .transfer-bar {

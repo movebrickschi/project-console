@@ -160,6 +160,24 @@ async function ensureSession(): Promise<void> {
   }
 }
 
+async function retrySession(): Promise<void> {
+  if (opening.value) {
+    return;
+  }
+  const current = session.value;
+  if (current !== null && (current.state === "failed" || current.state === "closed")) {
+    opening.value = true;
+    try {
+      await sftp.reconnect(current.id);
+    } catch (caught) {
+      ui.reportError(toDaemonError(caught), `重新连接「${props.hostName}」的文件树失败`);
+    } finally {
+      opening.value = false;
+    }
+    return;
+  }
+  await ensureSession();
+}
 
 function monitorExpandedFromWorkspace(workspace: HTMLElement): boolean {
   const monitor = workspace.querySelector(".monitor");
@@ -327,6 +345,11 @@ watch(
       <p v-else-if="session.state === 'connecting'" class="hint muted">正在连接 {{ hostName }}…</p>
       <p v-else-if="session.state === 'failed'" class="hint error">
         连接失败：{{ session.error ?? "未知原因" }}
+        <button type="button" class="tool" :disabled="opening" @click="retrySession">连接</button>
+      </p>
+      <p v-else-if="session.state === 'closed'" class="hint muted">
+        文件会话已断开。
+        <button type="button" class="tool" :disabled="opening" @click="retrySession">连接</button>
       </p>
       <template v-else>
         <nav v-if="browse !== null" class="crumbs" :title="browse.currentPath" aria-label="当前路径">

@@ -5,6 +5,7 @@ import { useRoute, useRouter } from "vue-router";
 import { api } from "../api/client";
 import { toDaemonError } from "../api/errors";
 import type { Host, SftpSessionInfo, ShellSessionInfo, SshSessionInfo } from "../api/generated";
+import { useHostsDrawerStore } from "../stores/hostsDrawer";
 import { useSftpStore } from "../stores/sftp";
 import { useShellSessionsStore } from "../stores/shellSessions";
 import { useSshSessionsStore } from "../stores/sshSessions";
@@ -42,6 +43,7 @@ const sshSessions = useSshSessionsStore();
 const shellSessions = useShellSessionsStore();
 const sftp = useSftpStore();
 const workspace = useWorkspaceTabsStore();
+const hostsDrawer = useHostsDrawerStore();
 const shortcuts = useTerminalShortcutsStore();
 const palettes = useTerminalPaletteStore();
 const ui = useUiStore();
@@ -77,6 +79,22 @@ const isTerminalWorkspace = computed(
 
 /** The + opens a host (or local shell) session. It does not belong on 项目 / 运行 / 设置. */
 const canAddSession = computed(() => route.name === "console" || route.name === "hosts");
+
+/** Hosts drawer trigger lives on the remote strip only while a session is open. */
+const showHostsDrawerButton = computed(
+  () =>
+    route.name === "hosts" &&
+    (sshSessions.sessions.length > 0 || sftp.tabSessions.length > 0),
+);
+
+watch(
+  () => route.name,
+  (name) => {
+    if (name !== "hosts") {
+      hostsDrawer.closeDrawer();
+    }
+  },
+);
 
 const stripKind = computed<"local" | "remote">(() => {
   if (route.name === "console") {
@@ -358,7 +376,13 @@ function onDocumentKey(event: KeyboardEvent): void {
     return;
   }
   if (event.key === "Escape" && pickerOpen.value) {
+    event.preventDefault();
     event.stopPropagation();
+    // First Escape clears an active search draft; second closes the picker.
+    if (pickerQuery.value !== "") {
+      pickerQuery.value = "";
+      return;
+    }
     closePicker();
     return;
   }
@@ -454,6 +478,14 @@ async function openSftp(host: Host): Promise<void> {
 
 function goHosts(): void {
   closePicker();
+  // Already on hosts: with sessions open the drawer; without, the fullscreen
+  // registry is already visible — a push would be a no-op.
+  if (route.name === "hosts") {
+    if (sshSessions.sessions.length > 0 || sftp.tabSessions.length > 0) {
+      hostsDrawer.openDrawer();
+    }
+    return;
+  }
   void router.push({ name: "hosts" });
 }
 
@@ -737,7 +769,9 @@ onBeforeUnmount(() => {
             />
           </div>
           <p v-if="pickerLoading" class="picker-empty muted">加载主机…</p>
-          <p v-else-if="pickerHosts.length === 0" class="picker-empty muted">还没有登记主机</p>
+          <p v-else-if="pickerHosts.length === 0" class="picker-empty muted">
+            还没有登记主机。关闭后可在主机列表里新增。
+          </p>
           <p v-else-if="pickerGroups.length === 0" class="picker-empty muted">没有符合条件的主机</p>
           <div v-else class="picker-list">
             <template v-for="section in pickerGroups" :key="section.group || '·'">
@@ -788,6 +822,21 @@ onBeforeUnmount(() => {
     ></div>
 
     <div class="workspace-actions">
+      <button
+        v-if="showHostsDrawerButton"
+        type="button"
+        class="button button--ghost button--small hosts-drawer-trigger"
+        data-hosts-drawer-trigger
+        aria-haspopup="dialog"
+        aria-controls="hosts-drawer"
+        aria-label="主机"
+        :aria-expanded="hostsDrawer.open"
+        title="主机列表"
+        @click="hostsDrawer.toggle()"
+      >
+        <AppIcon name="hosts" />
+        主机
+      </button>
       <button
         v-if="isTerminalWorkspace"
         type="button"
@@ -1181,6 +1230,12 @@ onBeforeUnmount(() => {
   gap: var(--space-1);
   padding: 0 var(--space-2);
   -webkit-app-region: no-drag;
+}
+
+.hosts-drawer-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 .menu-enter-active {

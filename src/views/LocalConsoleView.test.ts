@@ -77,5 +77,7 @@ describe("LocalConsoleView", () => {
     const wrapper = await mountView();
 
     expect(wrapper.text()).toContain("启动失败：找不到 shell");
+    const reconnect = wrapper.findAll("button").find((button) => button.text() === "连接");
+    expect(reconnect).toBeDefined();
   });
 });

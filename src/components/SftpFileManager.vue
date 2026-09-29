@@ -40,6 +40,19 @@ const menuEntry = computed(
 const connecting = computed(() => props.session.state === "connecting");
 const failed = computed(() => props.session.state === "failed");
 const closed = computed(() => props.session.state === "closed");
+const reconnecting = ref(false);
+
+async function reconnectSession(): Promise<void> {
+  if (reconnecting.value) {
+    return;
+  }
+  reconnecting.value = true;
+  try {
+    await sftp.reconnect(props.session.id);
+  } finally {
+    reconnecting.value = false;
+  }
+}
 
 function typeLabel(entry: SftpEntry): string {
   if (entry.isSymlink) {
@@ -118,14 +131,24 @@ async function uploadFiles(): Promise<void> {
     <p v-if="connecting" class="session-notice muted" role="status">正在连接主机…</p>
     <p v-else-if="failed" class="session-notice" role="alert">
       连接失败：{{ session.error ?? "未知原因" }}
-      <button type="button" class="button button--small" @click="sftp.reconnect(session.id)">
-        连接
+      <button
+        type="button"
+        class="button button--small"
+        :disabled="reconnecting"
+        @click="reconnectSession"
+      >
+        {{ reconnecting ? "连接中…" : "连接" }}
       </button>
     </p>
     <p v-else-if="closed" class="session-notice muted">
       会话已断开，关闭标签即可清理。
-      <button type="button" class="button button--small" @click="sftp.reconnect(session.id)">
-        连接
+      <button
+        type="button"
+        class="button button--small"
+        :disabled="reconnecting"
+        @click="reconnectSession"
+      >
+        {{ reconnecting ? "连接中…" : "连接" }}
       </button>
     </p>
 
@@ -201,6 +224,14 @@ async function uploadFiles(): Promise<void> {
         <section class="listing">
           <p v-if="browse.error !== null" class="session-notice" role="alert">
             打开目录失败：{{ browse.error.message }}
+            <button
+              type="button"
+              class="button button--small"
+              :disabled="browse.loading"
+              @click="sftp.refreshDirectory(session.id)"
+            >
+              重试
+            </button>
           </p>
           <p v-else-if="browse.loading && browse.entries.length === 0" class="session-notice muted" role="status">
             加载中…
@@ -499,5 +530,8 @@ async function uploadFiles(): Promise<void> {
 
 .perm-cell {
   font-size: 11px;
+}
+.session-notice .button {
+  margin-left: var(--space-2);
 }
 </style>

@@ -259,6 +259,86 @@ describe("sftp store sessions", () => {
   });
 });
 
+describe("sftp store directory tree", () => {
+  it("records a tree error with retry instead of staying stuck loading", async () => {
+    let failRoot = true;
+    const fixtures = setup({
+      "sftp.list": (params: ListSftpDirectoryParams) => {
+        fixtures.listCalls.push(params);
+        if (params.path === "/" && failRoot) {
+          throw { code: -32400, message: "permission denied" };
+        }
+        return { path: params.path, entries: [sampleSftpEntry({ name: "etc", path: "/etc", isDir: true })] };
+      },
+    });
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useSftpStore();
+
+    await store.openForHost("host-1");
+    fixtures.host.emitEvent(
+      sessionEvent(sampleSftpSession({ state: "connected", homeDirectory: "/root" })),
+    );
+    await flushPromises();
+
+    // Force a fresh failed expand of `/` by clearing any prior successful cache.
+    const browse = store.browseOf(SESSION_ID);
+    browse.treeChildren.clear();
+    browse.treeErrors.clear();
+    browse.expandedPaths.clear();
+
+    store.toggleTreeNode(SESSION_ID, "/");
+    await flushPromises();
+
+    expect(browse.treeErrors.get("/")).toContain("permission denied");
+    expect(browse.treeChildren.has("/")).toBe(false);
+
+    failRoot = false;
+    await store.retryTreeNode(SESSION_ID, "/");
+    await flushPromises();
+
+    expect(browse.treeErrors.has("/")).toBe(false);
+    expect(browse.treeChildren.get("/")?.map((entry) => entry.name)).toEqual(["etc"]);
+  });
+
+  it("retries first-load listing failure via refreshDirectory", async () => {
+    let failHome = true;
+    const fixtures = setup({
+      "sftp.list": (params: ListSftpDirectoryParams) => {
+        fixtures.listCalls.push(params);
+        if (params.path === "/root" && failHome) {
+          throw { code: -32400, message: "home unavailable" };
+        }
+        return {
+          path: params.path === "~" || params.path === "/root" ? "/root" : params.path,
+          entries: [sampleSftpEntry({ name: "bin", path: "/root/bin", isDir: true })],
+        };
+      },
+    });
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useSftpStore();
+
+    await store.openForHost("host-1");
+    fixtures.host.emitEvent(
+      sessionEvent(sampleSftpSession({ state: "connected", homeDirectory: "/root" })),
+    );
+    await flushPromises();
+
+    const browse = store.browseOf(SESSION_ID);
+    expect(browse.currentPath).toBe("");
+    expect(browse.error?.message).toContain("home unavailable");
+
+    failHome = false;
+    await store.refreshDirectory(SESSION_ID);
+    await flushPromises();
+
+    expect(browse.error).toBeNull();
+    expect(browse.currentPath).toBe("/root");
+    expect(browse.entries.map((entry) => entry.name)).toEqual(["bin"]);
+  });
+});
+
 describe("sftp store transfers", () => {
   it("tracks transfer progress and completion from events", async () => {
     const fixtures = setup();

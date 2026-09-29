@@ -87,6 +87,7 @@ function onKeydown(event: KeyboardEvent): void {
     return;
   }
   event.preventDefault();
+  event.stopPropagation();
   emit("close");
 }
 
@@ -103,7 +104,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
 
         <div
           class="preview"
-          :style="{ background: current.background, color: current.foreground }"
+          :style="{ backgroundColor: current.background, color: current.foreground }"
         >
           <p class="preview-line">Welcome to Ubuntu 22.04.4 LTS</p>
           <p class="preview-line">
@@ -141,7 +142,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
               v-for="(color, index) in previewSwatches(current)"
               :key="index"
               class="dot"
-              :style="{ background: color }"
+              :style="{ backgroundColor: color }"
             ></span>
           </div>
         </div>
@@ -164,7 +165,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
                     v-for="(color, index) in swatchesFor(option.id)"
                     :key="index"
                     class="dot"
-                    :style="{ background: color }"
+                    :style="{ backgroundColor: color }"
                   ></span>
                 </span>
                 <span class="scheme-copy">

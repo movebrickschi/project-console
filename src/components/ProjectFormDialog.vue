@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { pickDirectory } from "../api/dialog";
 import { toDaemonError, type DaemonError } from "../api/errors";
@@ -88,10 +88,70 @@ watch(
   () => {
     if (props.open) {
       reset();
+      window.setTimeout(() => {
+        document.getElementById("project-name")?.focus();
+      }, 0);
     }
   },
   { immediate: true },
 );
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusablesIn(root: HTMLElement | null): HTMLElement[] {
+  if (root === null) {
+    return [];
+  }
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+    (el) => !el.hasAttribute("disabled") && el.tabIndex !== -1,
+  );
+}
+
+const dialogRoot = ref<HTMLFormElement | null>(null);
+
+function requestClose(): void {
+  if (submitting.value) {
+    return;
+  }
+  emit("close");
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!props.open) {
+    return;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!submitting.value) {
+      requestClose();
+    }
+    return;
+  }
+  if (submitting.value || event.key !== "Tab") {
+    return;
+  }
+  const items = focusablesIn(dialogRoot.value);
+  if (items.length === 0) {
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey) {
+    if (active === first || (active instanceof Node && !dialogRoot.value?.contains(active))) {
+      event.preventDefault();
+      last?.focus();
+    }
+  } else if (active === last || (active instanceof Node && !dialogRoot.value?.contains(active))) {
+    event.preventDefault();
+    first?.focus();
+  }
+}
+
+onMounted(() => document.addEventListener("keydown", onKeydown, true));
+onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
 
 async function browse(): Promise<void> {
   const selected = await pickDirectory(rootPath.value);
@@ -131,8 +191,15 @@ async function submit(): Promise<void> {
 
 <template>
   <Transition name="dialog">
-    <div v-if="open" class="overlay" @click.self="emit('close')">
-      <form class="dialog card" :aria-label="title" @submit.prevent="submit">
+    <div v-if="open" class="overlay" @click.self="requestClose">
+      <form
+        ref="dialogRoot"
+        class="dialog card"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="title"
+        @submit.prevent="submit"
+      >
         <h2>{{ title }}</h2>
 
         <div class="field">
@@ -201,7 +268,7 @@ async function submit(): Promise<void> {
         <p v-if="generalError" class="field-error" role="alert">{{ generalError }}</p>
 
         <div class="actions">
-          <button type="button" class="button" :disabled="submitting" @click="emit('close')">
+          <button type="button" class="button" :disabled="submitting" @click="requestClose">
             取消
           </button>
           <button type="submit" class="button button--primary" :disabled="submitting">

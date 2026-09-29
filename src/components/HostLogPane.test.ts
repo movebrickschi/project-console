@@ -91,7 +91,7 @@ describe("HostLogPane", () => {
     expect(wrapper.get(".find-count").text()).toBe("1/2");
   });
 
-  it("closes find on Escape and drops the highlights", async () => {
+  it("clears find query on first Escape then closes on the second", async () => {
     wrapper = await mountPane();
     press("f", { meta: true });
     await nextTick();
@@ -101,8 +101,13 @@ describe("HostLogPane", () => {
 
     press("Escape");
     await nextTick();
-    expect(wrapper.find("#host-log-find").exists()).toBe(false);
+    expect(wrapper.find("#host-log-find").exists()).toBe(true);
+    expect((wrapper.get("#host-log-find").element as HTMLInputElement).value).toBe("");
     expect(wrapper.findAll("mark")).toHaveLength(0);
+
+    press("Escape");
+    await nextTick();
+    expect(wrapper.find("#host-log-find").exists()).toBe(false);
     expect(wrapper.get(".log-body").text()).toBe(LOG_TEXT.replace(/\n$/, ""));
   });
 

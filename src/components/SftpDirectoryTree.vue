@@ -44,6 +44,11 @@ const children = computed(() => {
     return left.name.localeCompare(right.name);
   });
 });
+const treeError = computed(() => browse.value.treeErrors.get(props.path) ?? null);
+
+function retryLoad(): void {
+  void sftp.retryTreeNode(props.sessionId, props.path);
+}
 const isCurrent = computed(
   () => browse.value.selectedPath === props.path || browse.value.currentPath === props.path,
 );
@@ -154,7 +159,16 @@ function onContextMenu(event: MouseEvent): void {
     </div>
 
     <template v-if="isDir && expanded">
-      <p v-if="children === undefined" class="tree-hint muted" :style="{ paddingLeft: `${(depth + 1) * 14 + 22}px` }">
+      <p
+        v-if="treeError !== null"
+        class="tree-hint tree-hint--error"
+        :style="{ paddingLeft: `${(depth + 1) * 14 + 22}px` }"
+        role="alert"
+      >
+        加载失败：{{ treeError }}
+        <button type="button" class="tree-retry" @click="retryLoad">重试</button>
+      </p>
+      <p v-else-if="children === undefined" class="tree-hint muted" :style="{ paddingLeft: `${(depth + 1) * 14 + 22}px` }">
         加载中…
       </p>
       <p
@@ -257,5 +271,19 @@ function onContextMenu(event: MouseEvent): void {
   padding-top: 2px;
   padding-bottom: 2px;
   font-size: 11px;
+}
+
+.tree-hint--error {
+  color: var(--state-error);
+}
+
+.tree-retry {
+  margin-left: var(--space-1);
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+  text-decoration: underline;
 }
 </style>

@@ -13,6 +13,7 @@ import type {
   ShellSessionInfo,
   SshSessionInfo,
 } from "../api/generated";
+import { useHostsDrawerStore } from "../stores/hostsDrawer";
 import { useSshSessionsStore } from "../stores/sshSessions";
 import {
   installFakeHost,
@@ -391,6 +392,29 @@ describe("WorkspaceTabBar new session picker", () => {
     expect(router.currentRoute.value.name).toBe("hosts");
   });
 
+  it("clears picker search on the first Escape before closing", async () => {
+    setup([], [], [sampleHost()]);
+    const router = testRouter();
+    await router.push({ name: "hosts" });
+    const { wrapper } = await mountBar(router);
+
+    await wrapper.get(".workspace-add-button").trigger("click");
+    await flushPromises();
+    const search = wrapper.get("#workspace-host-search");
+    await search.setValue("示例");
+    await flushPromises();
+    expect((search.element as HTMLInputElement).value).toBe("示例");
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find(".workspace-picker").exists()).toBe(true);
+    expect((wrapper.get("#workspace-host-search").element as HTMLInputElement).value).toBe("");
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find(".workspace-picker").exists()).toBe(false);
+  });
+
   it("sends an empty picker to the hosts page", async () => {
     setup();
     const router = testRouter();
@@ -402,6 +426,21 @@ describe("WorkspaceTabBar new session picker", () => {
     expect(wrapper.text()).toContain("还没有登记主机");
 
     await clickMenuItem(wrapper, "管理主机…");
+    expect(router.currentRoute.value.name).toBe("hosts");
+  });
+
+  it("opens the hosts drawer from 管理主机… when a session is already open", async () => {
+    setup([sampleSshSession({ hostName: "web-1" })]);
+    const router = testRouter();
+    await router.push({ name: "hosts" });
+    const { wrapper } = await mountBar(router);
+    const drawer = useHostsDrawerStore();
+
+    await wrapper.get('[aria-label="新建会话"]').trigger("click");
+    await flushPromises();
+    await clickMenuItem(wrapper, "管理主机…");
+
+    expect(drawer.open).toBe(true);
     expect(router.currentRoute.value.name).toBe("hosts");
   });
 });
@@ -697,4 +736,70 @@ describe("WorkspaceTabBar shortcuts", () => {
     expect(wrapper.find('[aria-label="终端快捷键"]').exists()).toBe(false);
     expect(wrapper.find("[role='dialog']").exists()).toBe(false);
   });
+
+  it("shows the hosts drawer button on the remote strip when a session is open", async () => {
+    setup([sampleSshSession({ hostName: "web-1" })]);
+    const router = testRouter();
+    await router.push({ name: "hosts" });
+    const { wrapper } = await mountBar(router);
+
+    const trigger = wrapper.get("[data-hosts-drawer-trigger]");
+    expect(trigger.text()).toContain("主机");
+    expect(trigger.attributes("aria-expanded")).toBe("false");
+    expect(trigger.attributes("aria-controls")).toBe("hosts-drawer");
+  });
+
+  it("hides the hosts drawer button on the local console strip", async () => {
+    setup([sampleSshSession({ hostName: "web-1" })], [], [], [sampleShellSession()]);
+    const router = testRouter();
+    await router.push({ name: "console" });
+    const { wrapper } = await mountBar(router);
+
+    expect(wrapper.find("[data-hosts-drawer-trigger]").exists()).toBe(false);
+  });
+
+  it("hides the hosts drawer button when no remote session is open", async () => {
+    setup();
+    const router = testRouter();
+    await router.push({ name: "hosts" });
+    const { wrapper } = await mountBar(router);
+
+    expect(wrapper.find("[data-hosts-drawer-trigger]").exists()).toBe(false);
+  });
+
+  it("toggles the hosts drawer store from the tab-bar button", async () => {
+    setup([sampleSshSession({ hostName: "web-1" })]);
+    const router = testRouter();
+    await router.push({ name: "hosts" });
+    const { wrapper } = await mountBar(router);
+    const drawer = useHostsDrawerStore();
+
+    expect(drawer.open).toBe(false);
+    await wrapper.get("[data-hosts-drawer-trigger]").trigger("click");
+    await flushPromises();
+    expect(drawer.open).toBe(true);
+    expect(wrapper.get("[data-hosts-drawer-trigger]").attributes("aria-expanded")).toBe("true");
+
+    await wrapper.get("[data-hosts-drawer-trigger]").trigger("click");
+    await flushPromises();
+    expect(drawer.open).toBe(false);
+    expect(wrapper.get("[data-hosts-drawer-trigger]").attributes("aria-expanded")).toBe("false");
+  });
+
+  it("closes the hosts drawer store when leaving the hosts route", async () => {
+    setup([sampleSshSession({ hostName: "web-1" })]);
+    const router = testRouter();
+    await router.push({ name: "hosts" });
+    const { wrapper } = await mountBar(router);
+    const drawer = useHostsDrawerStore();
+
+    drawer.openDrawer();
+    expect(drawer.open).toBe(true);
+
+    await router.push({ name: "projects" });
+    await flushPromises();
+    expect(drawer.open).toBe(false);
+    expect(wrapper.find("[data-hosts-drawer-trigger]").exists()).toBe(false);
+  });
+
 });

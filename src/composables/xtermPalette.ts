@@ -58,6 +58,16 @@ export function installPaletteStylesheet(palette: TerminalPalette, background: s
   el.textContent = css;
 }
 
+const BACKGROUND_LONGHANDS: ReadonlyArray<{
+  keys: ReadonlyArray<string>;
+  styleProp: "backgroundColor" | "backgroundImage" | "backgroundSize" | "backgroundPosition";
+}> = [
+  { keys: ["background-color", "backgroundColor", "background"], styleProp: "backgroundColor" },
+  { keys: ["backgroundImage", "background-image"], styleProp: "backgroundImage" },
+  { keys: ["backgroundSize", "background-size"], styleProp: "backgroundSize" },
+  { keys: ["backgroundPosition", "background-position"], styleProp: "backgroundPosition" },
+];
+
 export function applyPaletteCss(el: HTMLElement | null, style: Record<string, string>): void {
   if (el === null) {
     return;
@@ -67,9 +77,16 @@ export function applyPaletteCss(el: HTMLElement | null, style: Record<string, st
       el.style.setProperty(key, value);
     }
   }
-  const background = style.background;
-  if (background !== undefined) {
-    el.style.background = background;
+  // Longhands only — never assign the `background` shorthand, which would
+  // reset background-image (SSH terminal backdrop).
+  for (const { keys, styleProp } of BACKGROUND_LONGHANDS) {
+    for (const key of keys) {
+      const value = style[key];
+      if (value !== undefined) {
+        el.style[styleProp] = value;
+        break;
+      }
+    }
   }
 }
 
@@ -167,12 +184,38 @@ export function useXtermPalette(options: {
   return { resolvedPalette, paletteStyle, paint };
 }
 
+
+/**
+ * SSH terminal host style when a backdrop image is active.
+ * Keeps image/size/position on longhands and tints the veil with the
+ * opaque scheme background (paletteStyle itself is transparent).
+ */
+export function terminalBackdropHostStyle(
+  paletteStyle: Record<string, string>,
+  options: {
+    backgroundUrl: string;
+    opacity: number;
+    paletteBackground: string;
+  },
+): Record<string, string> {
+  const opacity = Math.max(0, Math.min(100, options.opacity));
+  return {
+    ...paletteStyle,
+    backgroundImage: `url("${options.backgroundUrl}")`,
+    backgroundSize: "cover",
+    backgroundPosition: "center",
+    "--terminal-bg-image": `url("${options.backgroundUrl}")`,
+    "--terminal-bg-veil": String((100 - opacity) / 100),
+    "--terminal-bg-veil-color": options.paletteBackground,
+  };
+}
+
 export function paletteHostStyle(
   palette: TerminalPalette,
   background: string,
 ): Record<string, string> {
   return {
-    background,
+    "background-color": background,
     "--xt-bg": background,
     "--xt-fg": palette.foreground,
     "--xt-cursor": palette.cursor,

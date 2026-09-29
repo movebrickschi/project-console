@@ -207,7 +207,8 @@ function buildStyle(segment: AnsiSegment): Record<string, string> {
     style["color"] = segment.color;
   }
   if (segment.background !== null) {
-    style["background"] = segment.background;
+    // longhand — `background` shorthand would wipe background-image if present
+    style["backgroundColor"] = segment.background;
   }
   if (segment.bold) {
     style["fontWeight"] = "700";

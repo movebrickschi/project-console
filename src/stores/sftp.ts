@@ -51,6 +51,8 @@ export interface SftpBrowseState {
   treeChildren: Map<string, SftpEntry[]>;
   /** 目录树中已展开的节点路径。 */
   expandedPaths: Set<string>;
+  /** 树节点懒加载失败时的短文案；有值时 UI 显示重试而非永久「加载中」。 */
+  treeErrors: Map<string, string>;
 }
 
 /** 在线编辑器的保存状态徽标。 */
@@ -103,6 +105,7 @@ function emptyBrowseState(): SftpBrowseState {
     error: null,
     treeChildren: new Map(),
     expandedPaths: new Set(),
+    treeErrors: new Map(),
   };
 }
 
@@ -192,6 +195,10 @@ export const useSftpStore = defineStore("sftp", () => {
     if (state === undefined) {
       state = emptyBrowseState();
       browsing.set(sessionId, state);
+    }
+    // Hot-reload / older in-memory snapshots may predate treeErrors.
+    if (!("treeErrors" in state) || state.treeErrors === undefined) {
+      state.treeErrors = new Map();
     }
     return state;
   }
@@ -407,6 +414,7 @@ export const useSftpStore = defineStore("sftp", () => {
       error: state.error,
       treeChildren: new Map(state.treeChildren),
       expandedPaths: new Set(state.expandedPaths),
+      treeErrors: new Map(state.treeErrors),
     };
   }
 
@@ -531,6 +539,8 @@ export const useSftpStore = defineStore("sftp", () => {
     const generation = (loadGenerations.get(sessionId) ?? 0) + 1;
     loadGenerations.set(sessionId, generation);
     browse.loading = true;
+    // Clear a prior first-load error so retry shows the loading state.
+    browse.error = null;
     try {
       const result = await api.listSftpDirectory({ sessionId, path });
       if (loadGenerations.get(sessionId) !== generation) {
@@ -540,6 +550,7 @@ export const useSftpStore = defineStore("sftp", () => {
       browse.selectedPath = result.path;
       browse.entries = result.entries;
       browse.error = null;
+      pendingInitialPaths.delete(sessionId);
       browse.treeChildren.set(result.path, result.entries);
       expandAncestors(sessionId, result.path);
     } catch (caught) {
@@ -552,8 +563,11 @@ export const useSftpStore = defineStore("sftp", () => {
       }
       const failure = toDaemonError(caught);
       if (browse.currentPath === "") {
-        // 首次加载失败：把错误留在面板里，别弹一闪而过的 toast。
+        // First-load failure: keep the error in-panel (no flash toast).
+        // Remember the attempted path so the listing retry CTA can re-hit it
+        // (session_changed already consumed pendingInitialPaths before load).
         browse.error = failure;
+        pendingInitialPaths.set(sessionId, path);
       } else {
         ui.reportError(failure, `打开目录「${path}」失败`);
       }
@@ -564,12 +578,17 @@ export const useSftpStore = defineStore("sftp", () => {
     }
   }
 
-  /** 刷新当前目录。 */
+  /** Refresh current dir; on first-load failure currentPath is empty — retry pending/home. */
   async function refreshDirectory(sessionId: SftpSessionId): Promise<void> {
     const browse = browseOf(sessionId);
     if (browse.currentPath !== "") {
       await loadDirectory(sessionId, browse.currentPath);
+      return;
     }
+    const session = sessions.value.find((item) => item.id === sessionId);
+    const home = session?.homeDirectory ?? "~";
+    const path = pendingInitialPaths.get(sessionId) ?? home;
+    await loadDirectory(sessionId, path, home);
   }
 
   /** 返回上一级目录。 */
@@ -594,13 +613,17 @@ export const useSftpStore = defineStore("sftp", () => {
       if (treeLoadGenerations.get(key) !== generation) {
         return;
       }
+      browse.treeErrors.delete(path);
       browse.treeChildren.set(path, result.entries);
       browse.treeChildren.set(result.path, result.entries);
+      browse.treeErrors.delete(result.path);
     } catch (caught) {
       if (treeLoadGenerations.get(key) !== generation) {
         return;
       }
-      ui.reportError(toDaemonError(caught), `加载目录「${path}」失败`);
+      const failure = toDaemonError(caught);
+      browse.treeErrors.set(path, failure.message);
+      ui.reportError(failure, `加载目录「${path}」失败`);
     }
   }
 
@@ -608,10 +631,21 @@ export const useSftpStore = defineStore("sftp", () => {
     const browse = browseOf(sessionId);
     if (browse.expandedPaths.has(path)) {
       browse.expandedPaths.delete(path);
+      browse.treeErrors.delete(path);
       return;
     }
     browse.expandedPaths.add(path);
+    browse.treeErrors.delete(path);
     void loadTreeChildren(sessionId, path);
+  }
+
+  /** 树节点加载失败后的原地重试：清掉错误态再拉一次。 */
+  async function retryTreeNode(sessionId: SftpSessionId, path: string): Promise<void> {
+    const browse = browseOf(sessionId);
+    browse.treeErrors.delete(path);
+    browse.treeChildren.delete(path);
+    browse.expandedPaths.add(path);
+    await loadTreeChildren(sessionId, path);
   }
 
   function selectPath(sessionId: SftpSessionId, path: string): void {
@@ -959,6 +993,7 @@ export const useSftpStore = defineStore("sftp", () => {
   async function afterMutation(sessionId: SftpSessionId, directory: string): Promise<void> {
     const browse = browseOf(sessionId);
     browse.treeChildren.delete(directory);
+    browse.treeErrors.delete(directory);
     if (browse.currentPath === directory || browse.currentPath === "") {
       await refreshDirectory(sessionId);
       return;
@@ -1258,6 +1293,7 @@ export const useSftpStore = defineStore("sftp", () => {
     goUp,
     loadTreeChildren,
     toggleTreeNode,
+    retryTreeNode,
     selectPath,
     upload,
     packUpload,

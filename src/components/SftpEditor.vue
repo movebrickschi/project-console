@@ -123,6 +123,16 @@ function onGlobalKeydown(event: KeyboardEvent): void {
   if (event.shiftKey && event.altKey && event.key.toLowerCase() === "f") {
     event.preventDefault();
     formatContent();
+    return;
+  }
+  if (event.key === "Escape" && state.value !== null) {
+    // Form/confirm overlays and the hosts drawer sit above the editor.
+    if (document.querySelector(".overlay, .hosts-drawer-backdrop") !== null) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    void sftp.closeEditor();
   }
 }
 
@@ -137,11 +147,11 @@ watch(
 );
 
 onMounted(() => {
-  window.addEventListener("keydown", onGlobalKeydown);
+  document.addEventListener("keydown", onGlobalKeydown, true);
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onGlobalKeydown);
+  document.removeEventListener("keydown", onGlobalKeydown, true);
 });
 </script>
 

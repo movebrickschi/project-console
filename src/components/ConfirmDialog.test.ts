@@ -15,7 +15,7 @@ describe("ConfirmDialog", () => {
       attachTo: document.body,
     });
 
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await wrapper.get(".overlay").trigger("click");
     expect(wrapper.emitted("cancel")).toBeUndefined();
     wrapper.unmount();

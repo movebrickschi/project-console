@@ -218,7 +218,8 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--xt-bg, var(--surface-code));
+  /* background-color (not shorthand) — same rule as SshTerminal backdrop safety */
+  background-color: var(--xt-bg, var(--surface-code));
   color: var(--xt-fg, var(--text-default));
 }
 
@@ -262,7 +263,7 @@ onBeforeUnmount(() => {
   place-items: center;
   width: 100%;
   max-width: 100%;
-  background: var(--xt-bg, var(--surface-code));
+  background-color: var(--xt-bg, var(--surface-code));
   pointer-events: none;
 }
 

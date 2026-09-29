@@ -102,6 +102,11 @@ describe("useTerminalFind", () => {
 
     const esc = key("Escape");
     expect(api.handleKey(esc)).toBe(false);
+    // First Escape clears the query; the find bar stays open.
+    expect(api.query.value).toBe("");
+    expect(api.open.value).toBe(true);
+
+    expect(api.handleKey(key("Escape"))).toBe(false);
     expect(api.open.value).toBe(false);
     expect(calls.at(-1)?.op).toBe("clear");
     wrapper.unmount();
