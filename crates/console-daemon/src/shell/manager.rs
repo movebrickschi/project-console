@@ -425,8 +425,14 @@ fn spawn_pty(
         command.arg(arg);
     }
     command.cwd(cwd);
+    // GUI-hosted PTY: inherit may carry NO_COLOR/TERM=dumb from the agent/IDE
+    // launcher. Strip those and force colour so CLIs (Grok, etc.) match a normal
+    // terminal. SSH sessions do not inherit this process env on the remote side.
+    command.env_remove("NO_COLOR");
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
+    command.env("FORCE_COLOR", "1");
+    command.env("CLICOLOR_FORCE", "1");
 
     let child = pair
         .slave
@@ -720,6 +726,72 @@ mod tests {
             text.contains('>') || text.contains("PS"),
             "no PowerShell prompt after {elapsed:?}: {text:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_pty_enables_color_env_and_passes_ansi() {
+        let mut pty = spawn_pty(
+            &windows_powershell_exe(),
+            &[
+                "-NoLogo".to_owned(),
+                "-Command".to_owned(),
+                concat!(
+                    "Write-Output (\"TERM=$env:TERM|COLORTERM=$env:COLORTERM|",
+                    "FORCE_COLOR=$env:FORCE_COLOR|CLICOLOR_FORCE=$env:CLICOLOR_FORCE|",
+                    "NO_COLOR=$env:NO_COLOR\");",
+                    "Write-Host -NoNewline \"$([char]27)[31mRED$([char]27)[0m\";",
+                    "Start-Sleep -Milliseconds 200; exit 0"
+                )
+                .to_owned(),
+            ],
+            Path::new("."),
+            120,
+            30,
+        )
+        .expect("spawn");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut output = Vec::new();
+        while std::time::Instant::now() < deadline {
+            match pty.output.try_recv() {
+                Ok(bytes) => {
+                    output.extend_from_slice(&bytes);
+                    let text = String::from_utf8_lossy(&output);
+                    if text.contains("TERM=") && text.contains("RED") {
+                        break;
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+        drop(pty);
+        let text = String::from_utf8_lossy(&output);
+        assert!(
+            text.contains("TERM=xterm-256color"),
+            "TERM missing/wrong: {text:?}"
+        );
+        assert!(
+            text.contains("COLORTERM=truecolor"),
+            "COLORTERM missing/wrong: {text:?}"
+        );
+        assert!(
+            text.contains("FORCE_COLOR=1"),
+            "FORCE_COLOR missing: {text:?}"
+        );
+        assert!(
+            text.contains("CLICOLOR_FORCE=1"),
+            "CLICOLOR_FORCE missing: {text:?}"
+        );
+        assert!(
+            !text.contains("NO_COLOR=1"),
+            "NO_COLOR should be unset for a GUI PTY: {text:?}"
+        );
+        let has_csi_red = output.windows(5).any(|window| window == b"\x1b[31m");
+        assert!(has_csi_red, "ANSI red SGR missing from PTY output: {text:?}");
     }
 
     #[cfg(windows)]

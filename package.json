@@ -16,7 +16,8 @@
     "sidecar:prepare:release": "node scripts/prepare-sidecar.mjs --release",
     "tauri": "tauri",
     "tauri:dev": "pnpm sidecar:prepare && tauri dev",
-    "tauri:build": "pnpm sidecar:prepare:release && tauri build && node scripts/collect-release.mjs target/release/bundle release"
+    "tauri:build": "pnpm sidecar:prepare:release && tauri build && node scripts/collect-release.mjs target/release/bundle release",
+    "tauri:dev:nowatch": "pnpm sidecar:prepare && tauri dev --no-watch"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",

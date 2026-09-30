@@ -19,6 +19,11 @@ export default defineConfig({
     // and those commonly hold that port themselves.
     port: 17420,
     strictPort: true,
+    watch: {
+      // Agent/tool scratch under `.tmp` must not full-reload the WebView (seen as
+      // the desktop "auto-closing"). Same for local tauri:dev capture logs.
+      ignored: ["**/.tmp/**", "**/tauri-dev-restart*.log", "**/*.err.log"],
+    },
   },
   build: {
     target: "es2022",
@@ -28,3 +33,4 @@ export default defineConfig({
     sourcemap: false,
   },
 });
+
