@@ -10,6 +10,7 @@ import EmptyState from "../components/EmptyState.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
 import LoadingState from "../components/LoadingState.vue";
 import MenuButton from "../components/MenuButton.vue";
+import SelectMenu from "../components/SelectMenu.vue";
 import ProjectFormDialog from "../components/ProjectFormDialog.vue";
 import { useConnectionStore } from "../stores/connection";
 import { useProjectsStore } from "../stores/projects";
@@ -35,9 +36,9 @@ const ARCHIVE_FILTERS: { value: ProjectArchiveFilter; label: string }[] = [
 ];
 
 const SORTS: { value: ProjectSort; label: string }[] = [
-  { value: "name", label: "名称" },
-  { value: "updatedAt", label: "更新时间" },
-  { value: "createdAt", label: "创建时间" },
+  { value: "name", label: "按名称" },
+  { value: "updatedAt", label: "按更新时间" },
+  { value: "createdAt", label: "按创建时间" },
 ];
 
 const confirmCopy = computed(() => {
@@ -194,20 +195,12 @@ async function retryLoad(): Promise<void> {
 
       <div class="field">
         <label class="visually-hidden" for="project-archive-filter">归档过滤</label>
-        <select id="project-archive-filter" v-model="projects.archived" class="select">
-          <option v-for="filter in ARCHIVE_FILTERS" :key="filter.value" :value="filter.value">
-            {{ filter.label }}
-          </option>
-        </select>
+        <SelectMenu id="project-archive-filter" v-model="projects.archived" :options="ARCHIVE_FILTERS" />
       </div>
 
       <div class="field">
         <label class="visually-hidden" for="project-sort">排序</label>
-        <select id="project-sort" v-model="projects.sort" class="select">
-          <option v-for="option in SORTS" :key="option.value" :value="option.value">
-            按{{ option.label }}
-          </option>
-        </select>
+        <SelectMenu id="project-sort" v-model="projects.sort" :options="SORTS" />
       </div>
 
       <button

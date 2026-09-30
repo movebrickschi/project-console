@@ -208,7 +208,7 @@ watch(
       class="input command"
       type="text"
       :disabled="session.state !== 'connected'"
-      placeholder="输入命令，↑↓ 历史，←→ 选字段，点路径插入"
+      placeholder="输入命令…"
       autocomplete="off"
       spellcheck="false"
       @keydown="onKeydown"

@@ -178,7 +178,7 @@ const TANGO_ANSI = {
 const LIGHT_APP_FALLBACK: TerminalPalette = makePalette({
   bg: "#F6F7FA",
   fg: "#1F2937",
-  cursor: "#D9482A",
+  cursor: "#E85D3F",
   cursorAccent: "#F6F7FA",
   selection: "#FBE6E0",
   ...TANGO_ANSI,

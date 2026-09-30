@@ -749,6 +749,19 @@ describe("WorkspaceTabBar shortcuts", () => {
     expect(trigger.attributes("aria-controls")).toBe("hosts-drawer");
   });
 
+  it("keeps the hosts action in the workspace actions group", async () => {
+    setup([sampleSshSession({ hostName: "web-1" })]);
+    const router = testRouter();
+    await router.push({ name: "hosts" });
+    const { wrapper } = await mountBar(router);
+
+    const actions = wrapper.get(".workspace-actions");
+    expect(actions.find("[data-hosts-drawer-trigger]").exists()).toBe(true);
+    expect(actions.find('[aria-label="\u7ec8\u7aef\u914d\u8272"]').exists()).toBe(true);
+    expect(actions.find('[aria-label="\u7ec8\u7aef\u5feb\u6377\u952e"]').exists()).toBe(true);
+    expect(actions.element.contains(actions.get("[data-hosts-drawer-trigger]").element)).toBe(true);
+  });
+
   it("hides the hosts drawer button on the local console strip", async () => {
     setup([sampleSshSession({ hostName: "web-1" })], [], [], [sampleShellSession()]);
     const router = testRouter();

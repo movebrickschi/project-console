@@ -4,6 +4,12 @@ import { createMemoryHistory, createRouter, type Router } from "vue-router";
 
 import type { Run } from "../api/generated";
 import { installFakeHost, sampleCommand, sampleProject, sampleRun } from "../test/harness";
+import {
+  selectOptionLabels,
+  selectOptionValues,
+  selectValue,
+  setSelect,
+} from "../test/select";
 import RunsView from "./RunsView.vue";
 
 const blank = { template: "<div />" };
@@ -55,14 +61,12 @@ const FAILED_EARLIER = sampleRun({
   startedAt: "2026-07-30T10:00:00Z",
 });
 
-function offeredRuns(wrapper: VueWrapper): string[] {
-  return wrapper
-    .findAll("#run-select option")
-    .map((option) => (option.element as HTMLOptionElement).value);
+async function offeredRuns(wrapper: VueWrapper): Promise<string[]> {
+  return selectOptionValues(wrapper, "run-select");
 }
 
 function selectedRun(wrapper: VueWrapper): string {
-  return wrapper.get<HTMLSelectElement>("#run-select").element.value;
+  return selectValue(wrapper, "run-select");
 }
 
 async function clickFilter(wrapper: VueWrapper, label: string): Promise<void> {
@@ -125,14 +129,14 @@ describe("RunsView", () => {
     installHistory([CLEAN_TODAY, FAILED_TODAY, FAILED_EARLIER]);
     const wrapper = await mountView(testRouter());
 
-    expect(offeredRuns(wrapper)).toEqual(["run-clean", "run-failed", "run-old"]);
+    expect(await offeredRuns(wrapper)).toEqual(["run-clean", "run-failed", "run-old"]);
     expect(selectedRun(wrapper)).toBe("run-clean");
 
     await clickFilter(wrapper, "失败");
 
     // `failed` and a non-zero exit are the same thing to whoever is reading the
     // list, so both stay and the clean run goes.
-    expect(offeredRuns(wrapper)).toEqual(["run-failed", "run-old"]);
+    expect(await offeredRuns(wrapper)).toEqual(["run-failed", "run-old"]);
     // The run that was selected is the one the filter just hid; leaving it
     // selected would show a log the picker no longer admits to having.
     expect(selectedRun(wrapper)).toBe("run-failed");
@@ -148,14 +152,14 @@ describe("RunsView", () => {
 
     installFakeHost(handlers([sampleRun({ id: "run-live", state: "running" })]));
     const busy = await mountView(testRouter());
-    expect(busy.get<HTMLSelectElement>("#command-status").element.value).toBe("active");
+    expect(selectValue(busy, "command-status")).toBe("active");
     expect(busy.findAll(".command-name").map((name) => name.text())).toEqual(["开发服务"]);
 
     // Nothing running: opening on an empty list would read as a broken page
     // rather than as a filter that happens to match nothing.
     installFakeHost(handlers([sampleRun({ id: "run-done", state: "exited", exitCode: 0 })]));
     const quiet = await mountView(testRouter());
-    expect(quiet.get<HTMLSelectElement>("#command-status").element.value).toBe("all");
+    expect(selectValue(quiet, "command-status")).toBe("all");
     expect(quiet.findAll(".command-name")).toHaveLength(2);
   });
 
@@ -176,9 +180,8 @@ describe("RunsView", () => {
     });
     const wrapper = await mountView(testRouter());
 
-    const statuses = wrapper.get("#command-status");
     // A command's latest run lands in exactly one status, so these add up.
-    expect(statuses.findAll("option").map((option) => option.text())).toEqual([
+    expect(await selectOptionLabels(wrapper, "command-status")).toEqual([
       "全部 (3)",
       "活动中 (1)",
       "已完成 (0)",
@@ -186,11 +189,11 @@ describe("RunsView", () => {
       "未运行 (1)",
     ]);
 
-    await statuses.setValue("failed");
+    await setSelect(wrapper, "command-status", "failed");
     const listed = wrapper.findAll(".command-name").map((name) => name.text());
     expect(listed).toEqual(["打包"]);
 
-    await statuses.setValue("succeeded");
+    await setSelect(wrapper, "command-status", "succeeded");
     expect(wrapper.text()).toContain("没有处于该状态的命令");
   });
 
@@ -216,7 +219,7 @@ describe("RunsView", () => {
     await pick?.trigger("click");
     await flushPromises();
 
-    expect(offeredRuns(wrapper)).toEqual(["run-quiet"]);
+    expect(await offeredRuns(wrapper)).toEqual(["run-quiet"]);
     expect(host.calls).toContainEqual({
       method: "runs.list",
       params: { projectId: null, commandId: quiet.id, activeOnly: false, limit: 20 },
@@ -227,13 +230,13 @@ describe("RunsView", () => {
     installHistory([CLEAN_TODAY, FAILED_TODAY, FAILED_EARLIER]);
     const wrapper = await mountView(testRouter());
 
-    const offered = wrapper.findAll("#run-select option").map((option) => option.text());
+    const offered = await selectOptionLabels(wrapper, "run-select");
     // The same words the badge beside the picker uses, down to "已完成" for the
     // run whose state is the same `exited` as the one that failed.
     expect(offered[0]).toContain("已完成");
     expect(offered[1]).toContain("已退出 · 1");
     expect(offered[2]).toContain("失败");
-    expect(wrapper.get("#run-select").text()).not.toContain("exited");
+    expect(offered.join("\n")).not.toContain("exited");
   });
 
   it("combines the filters rather than replacing one with the other", async () => {
@@ -241,13 +244,13 @@ describe("RunsView", () => {
     const wrapper = await mountView(testRouter());
 
     await clickFilter(wrapper, "今天");
-    expect(offeredRuns(wrapper)).toEqual(["run-clean", "run-failed"]);
+    expect(await offeredRuns(wrapper)).toEqual(["run-clean", "run-failed"]);
 
     await clickFilter(wrapper, "失败");
-    expect(offeredRuns(wrapper)).toEqual(["run-failed"]);
+    expect(await offeredRuns(wrapper)).toEqual(["run-failed"]);
 
     await clickFilter(wrapper, "今天");
-    expect(offeredRuns(wrapper)).toEqual(["run-failed", "run-old"]);
+    expect(await offeredRuns(wrapper)).toEqual(["run-failed", "run-old"]);
   });
 
   it("keeps the switch on screen when a filter matches nothing", async () => {

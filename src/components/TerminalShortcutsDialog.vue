@@ -109,6 +109,13 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
           </label>
         </fieldset>
 
+        <fieldset class="choice">
+          <legend>命令栏</legend>
+          <p class="field-hint">
+            底部命令栏：↑↓ 浏览历史，←→ 选字段替换，点「路径」插入远程路径后回车发送。
+          </p>
+        </fieldset>
+
         <div class="dialog-actions">
           <button type="button" class="button" @click="shortcuts.reset()">恢复默认</button>
           <span class="spacer"></span>

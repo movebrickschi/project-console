@@ -21,6 +21,7 @@ import {
 } from "../utils/commandLine";
 import ArgsEditor from "./ArgsEditor.vue";
 import EnvEditor from "./EnvEditor.vue";
+import SelectMenu from "./SelectMenu.vue";
 import type { EnvEntry } from "./types";
 
 const MAX_NAME_CHARS = 100;
@@ -176,6 +177,11 @@ function syncCommandLine(): void {
     executionMode.value === "shell"
       ? formatShellCommandLine(effective.value.program, effective.value.args)
       : formatCommandLine(effective.value.program, effective.value.args);
+}
+
+function onExecutionModeSelect(next: string): void {
+  executionMode.value = next as ExecutionMode;
+  onExecutionModeChange();
 }
 
 function onExecutionModeChange(): void {
@@ -596,16 +602,12 @@ async function submit(): Promise<void> {
         <div class="grid">
           <div class="field">
             <label for="command-mode">执行方式</label>
-            <select
+            <SelectMenu
               id="command-mode"
-              v-model="executionMode"
-              class="select"
-              @change="onExecutionModeChange"
-            >
-              <option v-for="mode in EXECUTION_MODES" :key="mode.value" :value="mode.value">
-                {{ mode.label }}
-              </option>
-            </select>
+              :model-value="executionMode"
+              :options="EXECUTION_MODES.map((mode) => ({ value: mode.value, label: mode.label }))"
+              @update:model-value="onExecutionModeSelect"
+            />
             <p :class="executionMode === 'shell' ? 'field-error' : 'field-hint'">
               {{ EXECUTION_MODES.find((mode) => mode.value === executionMode)?.hint }}
             </p>
@@ -613,11 +615,11 @@ async function submit(): Promise<void> {
 
           <div class="field">
             <label for="command-restart">重启策略</label>
-            <select id="command-restart" v-model="restartPolicy" class="select">
-              <option v-for="policy in RESTART_POLICIES" :key="policy.value" :value="policy.value">
-                {{ policy.label }}
-              </option>
-            </select>
+            <SelectMenu
+              id="command-restart"
+              v-model="restartPolicy"
+              :options="RESTART_POLICIES.map((policy) => ({ value: policy.value, label: policy.label }))"
+            />
             <p class="field-hint">
               {{ RESTART_POLICIES.find((policy) => policy.value === restartPolicy)?.hint }}
             </p>

@@ -239,6 +239,7 @@ kbd,
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: var(--surface-control);
+  color: var(--text-default);
   transition:
     border-color var(--transition),
     background var(--transition);
@@ -276,6 +277,14 @@ kbd,
 .field-hint {
   color: var(--text-muted);
   font-size: 12px;
+}
+
+/* Prefer SelectMenu for new UI. Leftover native <option> lists ignore most CSS;
+   color-scheme on :root is the backup, and these help engines that honour option colours. */
+.select option,
+select option {
+  background-color: var(--surface-raised);
+  color: var(--text-default);
 }
 
 .checkbox {

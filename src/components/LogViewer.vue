@@ -7,6 +7,7 @@ import { useUiStore } from "../stores/ui";
 import { parseAnsi, stripAnsi, type AnsiSegment } from "../utils/ansi";
 import ErrorNotice from "./ErrorNotice.vue";
 import LoadingState from "./LoadingState.vue";
+import SelectMenu from "./SelectMenu.vue";
 
 const ROW_HEIGHT = 18;
 /** Rows held ready beyond each edge of the viewport.
@@ -466,12 +467,17 @@ onBeforeUnmount(() => {
 
       <div class="row toolbar-controls">
         <label class="visually-hidden" for="log-stream">流过滤</label>
-        <select id="log-stream" v-model="streamFilter" class="select stream">
-          <option value="all">全部 ({{ logs.rowCount }})</option>
-          <option value="stdout">stdout ({{ streamCounts.stdout }})</option>
-          <option value="stderr">stderr ({{ streamCounts.stderr }})</option>
-          <option value="system">system ({{ streamCounts.system }})</option>
-        </select>
+        <SelectMenu
+          id="log-stream"
+          v-model="streamFilter"
+          class="stream"
+          :options="[
+            { value: 'all', label: `全部 (${logs.rowCount})` },
+            { value: 'stdout', label: `stdout (${streamCounts.stdout})` },
+            { value: 'stderr', label: `stderr (${streamCounts.stderr})` },
+            { value: 'system', label: `system (${streamCounts.system})` },
+          ]"
+        />
 
         <label class="visually-hidden" for="log-search">搜索日志</label>
         <input

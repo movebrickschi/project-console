@@ -9,6 +9,7 @@ import { useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
 import SecretToggle from "./SecretToggle.vue";
 import TagsInput from "./TagsInput.vue";
+import SelectMenu from "./SelectMenu.vue";
 
 const MAX_NAME_CHARS = 100;
 const MAX_ADDRESS_CHARS = 255;
@@ -29,6 +30,11 @@ const address = ref("");
 const port = ref(22);
 const username = ref("");
 const authMethod = ref<SshAuthMethod>("password");
+
+const AUTH_OPTIONS: { value: SshAuthMethod; label: string }[] = [
+  { value: "password", label: "密码" },
+  { value: "privateKey", label: "私钥" },
+];
 const privateKeyPath = ref("");
 const group = ref("");
 const tags = ref<string[]>([]);
@@ -459,10 +465,7 @@ async function submit(): Promise<void> {
           </div>
           <div class="field">
             <label for="host-auth">认证方式</label>
-            <select id="host-auth" v-model="authMethod" class="select">
-              <option value="password">密码</option>
-              <option value="privateKey">私钥</option>
-            </select>
+            <SelectMenu id="host-auth" v-model="authMethod" :options="AUTH_OPTIONS" />
           </div>
         </div>
 

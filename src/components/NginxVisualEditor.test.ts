@@ -49,7 +49,11 @@ describe("NginxVisualEditor", () => {
 
   it("inserts a reverse-proxy location from the block menu", async () => {
     const wrapper = mount(NginxVisualEditor, { props: { modelValue: SAMPLE } });
-    await wrapper.get("select[aria-label='要添加的块']").setValue("proxy-location");
+    await wrapper.get("button[aria-label='要添加的块']").trigger("click");
+  const blockOption = wrapper
+    .findAll('[role="option"]')
+    .find((option) => option.attributes("data-value") === "proxy-location");
+  await blockOption?.trigger("click");
     const add = wrapper.findAll("button").find((button) => button.text() === "添加块");
     await add?.trigger("click");
 

@@ -18,6 +18,7 @@ import {
   type FakeHost,
 } from "../test/harness";
 import { openedUrls, resetOpenedUrls } from "../test/tauri-opener";
+import { setSelect } from "../test/select";
 import CommandsPanel from "./CommandsPanel.vue";
 
 interface Fixtures {
@@ -118,8 +119,8 @@ describe("CommandsPanel", () => {
     await buttonByText(wrapper, "添加变量")?.trigger("click");
     await wrapper.get("input[aria-label='环境变量名 1']").setValue("RUST_LOG");
     await wrapper.get("input[aria-label='环境变量值 1']").setValue("info");
-    await wrapper.get("#command-mode").setValue("direct");
-    await wrapper.get("#command-restart").setValue("on-failure");
+    await setSelect(wrapper, "command-mode", "direct");
+    await setSelect(wrapper, "command-restart", "on-failure");
     await wrapper.get("#command-timeout").setValue("12000");
     await wrapper.get("input[type='checkbox']").setValue(true);
     await wrapper.get("form").trigger("submit");
@@ -172,8 +173,7 @@ describe("CommandsPanel", () => {
     await flushPromises();
 
     await wrapper.get("#command-name").setValue("运行sit环境");
-    await wrapper.get("#command-mode").setValue("shell");
-    await wrapper.get("#command-mode").trigger("change");
+    await setSelect(wrapper, "command-mode", "shell");
     await wrapper.get("#command-line").setValue("npm install && npm run dev:sit");
     await flushPromises();
 
@@ -201,8 +201,7 @@ describe("CommandsPanel", () => {
     expect(wrapper.get(".preview").text()).toContain("&&");
     expect(wrapper.text()).toContain("请改成「通过");
 
-    await wrapper.get("#command-mode").setValue("shell");
-    await wrapper.get("#command-mode").trigger("change");
+    await setSelect(wrapper, "command-mode", "shell");
     await flushPromises();
 
     expect(wrapper.get(".preview").text()).toBe("npm install && npm run dev:sit");

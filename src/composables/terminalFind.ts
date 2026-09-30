@@ -25,7 +25,7 @@ export interface TerminalSearchTarget {
 /** Opaque hex so xterm's search decorations accept the colour. */
 export function terminalSearchDecorations(theme: "light" | "dark"): TerminalSearchDecorations {
   const match = theme === "dark" ? "#8A6320" : "#E6B84D";
-  const active = theme === "dark" ? "#FF7A5C" : "#D9482A";
+  const active = theme === "dark" ? "#FF7A5C" : "#E85D3F";
   return {
     matchBackground: match,
     matchBorder: match,

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 
 import ConfirmDialog from "./ConfirmDialog.vue";
+import SelectMenu from "./SelectMenu.vue";
 import {
   defaultNginxPath,
   formatNginxArgs,
@@ -370,11 +371,11 @@ function openChild(index: number): void {
 
         <footer class="form-footer">
           <div class="add">
-            <select v-model="addDirectiveName" class="select" aria-label="要添加的指令">
-              <option v-for="hint in directiveHints" :key="hint.name" :value="hint.name">
-                {{ hint.name }}
-              </option>
-            </select>
+            <SelectMenu
+              v-model="addDirectiveName"
+              aria-label="要添加的指令"
+              :options="directiveHints.map((hint) => ({ value: hint.name, label: hint.name }))"
+            />
             <button
               type="button"
               class="button"
@@ -384,9 +385,11 @@ function openChild(index: number): void {
             </button>
           </div>
           <div v-if="blockHints.length > 0" class="add">
-            <select v-model="addBlockId" class="select" aria-label="要添加的块">
-              <option v-for="hint in blockHints" :key="hint.id" :value="hint.id">{{ hint.label }}</option>
-            </select>
+            <SelectMenu
+              v-model="addBlockId"
+              aria-label="要添加的块"
+              :options="blockHints.map((hint) => ({ value: hint.id, label: hint.label }))"
+            />
             <button type="button" class="button button--primary" @click="addBlock(addBlockId)">添加块</button>
           </div>
           <button type="button" class="button button--ghost" @click="addComment">添加注释</button>
@@ -554,7 +557,7 @@ function openChild(index: number): void {
   gap: var(--space-2);
 }
 
-.add .select {
+.add .select-menu {
   min-width: 160px;
 }
 </style>

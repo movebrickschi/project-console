@@ -5,6 +5,7 @@ import type { CreateProjectParams, ListProjectsParams, Project } from "../api/ge
 import { useConnectionStore } from "../stores/connection";
 import { installFakeHost, sampleProject, type FakeHost } from "../test/harness";
 import { setDirectoryPickerResult } from "../test/tauri-dialog";
+import { setSelect } from "../test/select";
 import ProjectsView from "./ProjectsView.vue";
 
 interface ProjectFixtures {
@@ -174,13 +175,13 @@ describe("ProjectsView", () => {
     expect(wrapper.text()).toContain("另一个项目");
     expect(wrapper.text()).not.toContain("示例项目");
 
-    await wrapper.get("#project-archive-filter").setValue("archived");
+    await setSelect(wrapper, "project-archive-filter", "archived");
     await new Promise((resolve) => setTimeout(resolve, 200));
     await flushPromises();
     expect(fixtures.listParams.at(-1)?.archived).toBe("archived");
     expect(wrapper.text()).toContain("没有符合条件的项目");
 
-    await wrapper.get("#project-sort").setValue("updatedAt");
+    await setSelect(wrapper, "project-sort", "updatedAt");
     await new Promise((resolve) => setTimeout(resolve, 200));
     await flushPromises();
     expect(fixtures.listParams.at(-1)?.sort).toBe("updatedAt");
@@ -308,7 +309,7 @@ describe("ProjectsView", () => {
     setup([sampleProject({ id: "project-1", name: "旧项目", archived: true })]);
     const wrapper = await mountView();
 
-    await wrapper.get("#project-archive-filter").setValue("archived");
+    await setSelect(wrapper, "project-archive-filter", "archived");
     await new Promise((resolve) => setTimeout(resolve, 200));
     await flushPromises();
 

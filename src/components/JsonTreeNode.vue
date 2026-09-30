@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
+import SelectMenu from "./SelectMenu.vue";
+
 import {
   defaultJsonValue,
   isJsonObject,
@@ -42,9 +44,8 @@ const childPath = computed(() => {
 });
 const canRemove = computed(() => props.keyName !== undefined || props.index !== undefined);
 
-function onType(event: Event): void {
-  const next = (event.target as HTMLSelectElement).value as JsonType;
-  emit("set", childPath.value, defaultJsonValue(next));
+function onType(next: string): void {
+  emit("set", childPath.value, defaultJsonValue(next as JsonType));
 }
 
 function onString(event: Event): void {
@@ -57,8 +58,8 @@ function onNumber(event: Event): void {
   emit("set", childPath.value, Number.isFinite(parsed) ? parsed : 0);
 }
 
-function onBoolean(event: Event): void {
-  emit("set", childPath.value, (event.target as HTMLSelectElement).value === "true");
+function onBoolean(next: string): void {
+  emit("set", childPath.value, next === "true");
 }
 
 function onRename(event: Event): void {
@@ -80,9 +81,13 @@ function onRename(event: Event): void {
         @change="onRename"
       />
       <span v-else-if="index !== undefined" class="index muted">{{ index }}</span>
-      <select class="select type" :value="type" :aria-label="`类型 ${jsonTypeLabel(type)}`" @change="onType">
-        <option v-for="option in JSON_TYPES" :key="option" :value="option">{{ jsonTypeLabel(option) }}</option>
-      </select>
+      <SelectMenu
+        class="type"
+        :model-value="type"
+        :aria-label="`类型 ${jsonTypeLabel(type)}`"
+        :options="JSON_TYPES.map((option) => ({ value: option, label: jsonTypeLabel(option) }))"
+        @update:model-value="onType"
+      />
       <input
         v-if="type === 'string'"
         class="input"
@@ -97,16 +102,16 @@ function onRename(event: Event): void {
         :aria-label="keyName ?? `项 ${index ?? '根'}`"
         @change="onNumber"
       />
-      <select
+      <SelectMenu
         v-else-if="type === 'boolean'"
-        class="select"
-        :value="value === true ? 'true' : 'false'"
+        :model-value="value === true ? 'true' : 'false'"
         :aria-label="keyName ?? `项 ${index ?? '根'}`"
-        @change="onBoolean"
-      >
-        <option value="true">true</option>
-        <option value="false">false</option>
-      </select>
+        :options="[
+          { value: 'true', label: 'true' },
+          { value: 'false', label: 'false' },
+        ]"
+        @update:model-value="onBoolean"
+      />
       <span v-else-if="type === 'null'" class="muted">null</span>
       <span v-else class="muted">{{ type === "object" ? `${entries.length} 个字段` : `${items.length} 项` }}</span>
       <button

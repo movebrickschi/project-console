@@ -174,7 +174,7 @@ async fn repositories_round_trip_entities_and_enforce_foreign_keys() {
         default_stop_timeout_ms: 8_000,
         launch_daemon_at_login: true,
         terminal_background_path: None,
-        terminal_background_opacity: 22,
+        terminal_background_opacity: 14,
     };
     repositories
         .settings
@@ -661,7 +661,7 @@ fn seed_v7_database(path: &std::path::Path, webhook: Option<&str>) {
         "defaultStopTimeoutMs": 10000,
         "launchDaemonAtLogin": false,
         "terminalBackgroundPath": null,
-        "terminalBackgroundOpacity": 22,
+        "terminalBackgroundOpacity": 14,
     });
     if let Some(webhook) = webhook {
         value["dingtalkWebhookUrl"] = serde_json::json!(webhook);

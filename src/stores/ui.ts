@@ -65,6 +65,8 @@ export const useUiStore = defineStore("ui", () => {
   function applyResolvedTheme(theme: ResolvedTheme): void {
     resolvedTheme.value = theme;
     document.documentElement.dataset["theme"] = theme;
+    // Native <select> option popups follow color-scheme, not our CSS tokens.
+    document.documentElement.style.colorScheme = theme;
     void applyWindowTheme(theme);
   }
 

@@ -832,7 +832,7 @@ pub struct Settings {
     pub terminal_background_opacity: u8,
 }
 
-pub const DEFAULT_TERMINAL_BACKGROUND_OPACITY: u8 = 22;
+pub const DEFAULT_TERMINAL_BACKGROUND_OPACITY: u8 = 14;
 
 const fn default_terminal_background_opacity() -> u8 {
     DEFAULT_TERMINAL_BACKGROUND_OPACITY

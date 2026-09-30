@@ -1,5 +1,7 @@
 /* Design tokens. `data-theme` is resolved to light or dark by the UI store. */
 :root {
+  /* Native form controls (select dropdowns, scrollbars) follow this, not our CSS tokens. */
+  color-scheme: light;
   --font-sans:
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     "Noto Sans SC", sans-serif;
@@ -54,9 +56,9 @@
   --line-strong: rgba(19, 27, 43, 0.12);
   --focus-ring: #2563eb;
 
-  --accent: #d9482a;
-  --accent-hover: #c23f24;
-  --accent-soft: #fbe6e0;
+  --accent: #e85d3f;
+  --accent-hover: #d44f33;
+  --accent-soft: #fce8e3;
   --accent-text: #ffffff;
 
   --state-running: #0f7a52;
@@ -85,6 +87,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --surface-app: #0b0f16;
   --surface-raised: #141b25;
   --surface-sunken: #080c12;

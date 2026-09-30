@@ -5,6 +5,7 @@ import type { LogEntry, LogStream, TailLogsParams } from "../api/generated";
 import { useConnectionStore } from "../stores/connection";
 import { installFakeHost, type FakeHost } from "../test/harness";
 import { parseAnsi } from "../utils/ansi";
+import { setSelect } from "../test/select";
 import LogViewer from "./LogViewer.vue";
 
 // Counts parses without changing what they return.
@@ -185,7 +186,7 @@ describe("LogViewer", () => {
     setup({ history: [entry(1, "out", "stdout"), entry(2, "err", "stderr")] });
     const wrapper = await mountViewer();
 
-    await wrapper.get("#log-stream").setValue("stderr");
+    await setSelect(wrapper, "log-stream", "stderr");
     const copy = wrapper.findAll("button").find((button) => button.text() === "复制");
     await copy?.trigger("click");
     await flushPromises();
@@ -309,13 +310,13 @@ describe("LogViewer", () => {
     });
     const wrapper = await mountViewer();
 
-    await wrapper.get("#log-stream").setValue("stderr");
+    await setSelect(wrapper, "log-stream", "stderr");
     await flushPromises();
     expect(wrapper.text()).toContain("database error");
     expect(wrapper.text()).not.toContain("http listening");
     expect(wrapper.text()).toContain("1 / 3 行");
 
-    await wrapper.get("#log-stream").setValue("all");
+    await setSelect(wrapper, "log-stream", "all");
     await wrapper.get("#log-search").setValue("EXIT");
     await flushPromises();
     expect(wrapper.text()).toContain("process exited");

@@ -8,6 +8,7 @@ import ErrorNotice from "./ErrorNotice.vue";
 import HostFormDialog from "./HostFormDialog.vue";
 import LoadingState from "./LoadingState.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
+import MenuButton from "./MenuButton.vue";
 import { useConnectionStore } from "../stores/connection";
 import { useHostsStore } from "../stores/hosts";
 import { useSftpStore } from "../stores/sftp";
@@ -490,18 +491,29 @@ async function retryLoad(): Promise<void> {
               >
                 {{ connectingId === host.id ? "连接中…" : "连接" }}
               </button>
-              <button
-                type="button"
-                class="button"
-                :disabled="openingFilesId !== null"
-                @click="openFiles(host)"
-              >
-                {{ openingFilesId === host.id ? "打开中…" : "文件" }}
-              </button>
-              <button type="button" class="button" @click="openEdit(host)">编辑</button>
-              <button type="button" class="button button--danger" @click="requestDelete(host)">
-                删除
-              </button>
+              <MenuButton :label="`「${host.name}」的更多操作`">
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="menu-item"
+                  :disabled="openingFilesId !== null"
+                  @click="openFiles(host)"
+                >
+                  {{ openingFilesId === host.id ? "打开中…" : "文件" }}
+                </button>
+                <button type="button" role="menuitem" class="menu-item" @click="openEdit(host)">
+                  编辑
+                </button>
+                <div class="menu-separator" role="separator"></div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="menu-item menu-item--danger"
+                  @click="requestDelete(host)"
+                >
+                  删除
+                </button>
+              </MenuButton>
             </td>
           </tr>
         </tbody>
@@ -644,6 +656,7 @@ async function retryLoad(): Promise<void> {
 .actions-cell {
   display: flex;
   gap: var(--space-1);
+  align-items: center;
   justify-content: flex-end;
   white-space: nowrap;
 }

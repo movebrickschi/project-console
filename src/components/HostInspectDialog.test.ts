@@ -15,6 +15,11 @@ import {
   sampleProcessWatch,
   sampleSshSession,
 } from "../test/harness";
+import {
+  selectOptionLabelsInElement,
+  selectValueInElement,
+  setSelectInElement,
+} from "../test/select";
 import HostInspectDialog from "./HostInspectDialog.vue";
 
 const EMPTY_OPS = {
@@ -798,16 +803,14 @@ describe("HostInspectDialog process alerts", () => {
     ]);
     const pane = await openDetails();
 
-    const select = pane.querySelector<HTMLSelectElement>("#watch-channel");
-    expect(select).not.toBeNull();
-    expect([...(select?.options ?? [])].map((option) => option.textContent?.trim())).toEqual([
+    expect(pane.querySelector("#watch-channel")).not.toBeNull();
+    expect(await selectOptionLabelsInElement(pane, "watch-channel")).toEqual([
       "运维群",
       "研发群",
     ]);
     // Nothing is chosen silently for the process: the first channel is only
     // the default, and switching is one change away.
-    select!.value = "channel-dev";
-    select!.dispatchEvent(new Event("change"));
+    await setSelectInElement(pane, "watch-channel", "channel-dev");
     await flushPromises();
 
     paneButton(pane, "开启异常/掉线通知")?.click();
@@ -837,8 +840,7 @@ describe("HostInspectDialog process alerts", () => {
     await flushPromises();
 
     expect(fixtures.channels.map((channel) => channel.name)).toEqual(["值班群"]);
-    const select = pane.querySelector<HTMLSelectElement>("#watch-channel");
-    expect(select?.value).toBe("channel-1");
+    expect(selectValueInElement(pane, "watch-channel")).toBe("channel-1");
     expect(paneButton(pane, "开启异常/掉线通知")?.disabled).toBe(false);
 
     paneButton(pane, "开启异常/掉线通知")?.click();

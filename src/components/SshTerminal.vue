@@ -59,7 +59,7 @@ const { paletteStyle, paint, resolvedPalette } = useXtermPalette({
 
 const hostStyle = computed(() => {
   const path = settings.settings?.terminalBackgroundPath ?? null;
-  const opacity = settings.settings?.terminalBackgroundOpacity ?? 22;
+  const opacity = settings.settings?.terminalBackgroundOpacity ?? 14;
   if (backgroundUrl.value === null || path === null) {
     return paletteStyle.value;
   }
@@ -308,6 +308,25 @@ onBeforeUnmount(() => {
   background-position: center;
 }
 
+.terminal-host--backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  /* Extra bottom weight so busy bright images stay under terminal text. */
+  background: linear-gradient(
+    to bottom,
+    transparent 30%,
+    color-mix(
+        in srgb,
+        var(--terminal-bg-veil-color, var(--surface-code)) 42%,
+        transparent
+      )
+      100%
+  );
+}
+
 .terminal-host--backdrop::after {
   content: "";
   position: absolute;
@@ -315,7 +334,7 @@ onBeforeUnmount(() => {
   z-index: 0;
   /* longhand + palette colour (not app surface) so scheme matches the veil */
   background-color: var(--terminal-bg-veil-color, var(--surface-code));
-  opacity: var(--terminal-bg-veil, 0.78);
+  opacity: var(--terminal-bg-veil, 0.86);
   pointer-events: none;
 }
 

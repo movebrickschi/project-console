@@ -249,7 +249,7 @@ export function sampleSettings(overrides: Partial<Settings> = {}): Settings {
     defaultStopTimeoutMs: 10_000,
     launchDaemonAtLogin: false,
     terminalBackgroundPath: null,
-    terminalBackgroundOpacity: 22,
+    terminalBackgroundOpacity: 14,
     ...overrides,
   };
 }

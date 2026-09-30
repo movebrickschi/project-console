@@ -20,6 +20,7 @@ import {
   sampleSettings,
   type FakeHost,
 } from "../test/harness";
+import { setSelect } from "../test/select";
 import SettingsView from "./SettingsView.vue";
 
 interface Fixtures {
@@ -117,7 +118,7 @@ describe("SettingsView", () => {
     const fixtures = setup();
     const wrapper = await mountView();
 
-    await wrapper.get("#setting-theme").setValue("dark");
+    await setSelect(wrapper, "setting-theme", "dark");
     await wrapper.get("#setting-stop-timeout").setValue("15000");
     await wrapper.get("#setting-max-file").setValue("4");
     await wrapper.get("#setting-max-total").setValue("64");
@@ -134,7 +135,7 @@ describe("SettingsView", () => {
           launchDaemonAtLogin: true,
           maxRunsPerCommand: 200,
           terminalBackgroundPath: null,
-          terminalBackgroundOpacity: 22,
+          terminalBackgroundOpacity: 14,
           logRetention: {
             maxFileBytes: 4 * 1_024 * 1_024,
             maxTotalBytes: 64 * 1_024 * 1_024,

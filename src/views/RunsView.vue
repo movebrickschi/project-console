@@ -6,6 +6,7 @@ import type { Command, CommandId, Run } from "../api/generated";
 import EmptyState from "../components/EmptyState.vue";
 import LogViewer from "../components/LogViewer.vue";
 import RunStateBadge from "../components/RunStateBadge.vue";
+import SelectMenu from "../components/SelectMenu.vue";
 import { useCommandsStore } from "../stores/commands";
 import { useProjectsStore } from "../stores/projects";
 import {
@@ -261,11 +262,12 @@ onMounted(() => void load());
         <div class="panel-title">
           <h2>命令</h2>
           <label class="visually-hidden" for="command-status">按状态筛选命令</label>
-          <select id="command-status" v-model="statusFilter" class="select status-filter">
-            <option v-for="option in statusOptions" :key="option.value" :value="option.value">
-              {{ option.label }} ({{ option.count }})
-            </option>
-          </select>
+          <SelectMenu
+            id="command-status"
+            v-model="statusFilter"
+            class="status-filter"
+            :options="statusOptions.map((option) => ({ value: option.value, label: `${option.label} (${option.count})` }))"
+          />
         </div>
         <!-- Narrowing this list does not move the log on the right: the filter
              is here to find a command, and yanking away the log being read
@@ -293,16 +295,16 @@ onMounted(() => void load());
              nothing must not take its own switch off the screen with it. -->
         <div v-if="history.length > 0" class="card runs-bar">
           <label class="field-label" for="run-select">运行实例</label>
-          <select
-            v-if="visibleHistory.length > 0"
+          <SelectMenu
+            v-if="visibleHistory.length > 0 && selectedRunId !== null"
             id="run-select"
-            v-model="selectedRunId"
-            class="select"
-          >
-            <option v-for="run in visibleHistory" :key="run.id" :value="run.id">
-              {{ formatTimestamp(run.startedAt) }} · {{ runOutcomeLabel(run) }}
-            </option>
-          </select>
+            :model-value="selectedRunId"
+            :options="visibleHistory.map((run) => ({
+              value: run.id,
+              label: `${formatTimestamp(run.startedAt)} · ${runOutcomeLabel(run)}`,
+            }))"
+            @update:model-value="selectedRunId = $event"
+          />
           <p v-else class="muted no-match">{{ history.length }} 条运行都不符合筛选条件</p>
 
           <div class="row run-filters">
@@ -456,7 +458,7 @@ onMounted(() => void load());
   min-height: 0;
 }
 
-.runs-bar .select {
+.runs-bar .select-menu {
   width: auto;
   min-width: 260px;
 }

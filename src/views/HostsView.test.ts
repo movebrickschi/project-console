@@ -99,6 +99,29 @@ async function mountView(router: Router) {
   return wrapper;
 }
 
+
+type View = Awaited<ReturnType<typeof mountView>>;
+
+/** Opens a fullscreen row's overflow menu (文件 / 编辑 / 删除). */
+async function openHostMenu(wrapper: View, index = 0): Promise<void> {
+  const triggers = wrapper.findAll(".actions-cell [aria-haspopup='menu']");
+  const trigger = triggers.at(index);
+  expect(trigger).toBeTruthy();
+  await trigger!.trigger("click");
+  await flushPromises();
+}
+
+function hostMenuItems(wrapper: View): string[] {
+  return wrapper.findAll("[role='menuitem']").map((item) => item.text());
+}
+
+async function clickHostMenuItem(wrapper: View, label: string): Promise<void> {
+  const item = wrapper.findAll("[role='menuitem']").find((entry) => entry.text() === label);
+  expect(item).toBeTruthy();
+  await item!.trigger("click");
+  await flushPromises();
+}
+
 describe("HostsView", () => {
   it("lists hosts with their endpoint and auth method", async () => {
     setup([
@@ -209,9 +232,8 @@ describe("HostsView", () => {
     });
     const wrapper = await mountView(testRouter());
 
-    const editButton = wrapper.findAll("button").find((button) => button.text() === "编辑");
-    await editButton?.trigger("click");
-    await flushPromises();
+    await openHostMenu(wrapper);
+    await clickHostMenuItem(wrapper, "编辑");
 
     expect(wrapper.get("#host-sudo-secret").attributes("placeholder")).toBe("留空保持不变");
     const clearBoxes = wrapper
@@ -235,9 +257,8 @@ describe("HostsView", () => {
     });
     const wrapper = await mountView(testRouter());
 
-    const editButton = wrapper.findAll("button").find((button) => button.text() === "编辑");
-    await editButton?.trigger("click");
-    await flushPromises();
+    await openHostMenu(wrapper);
+    await clickHostMenuItem(wrapper, "编辑");
 
     const reveal = wrapper
       .findAll("button")
@@ -263,6 +284,19 @@ describe("HostsView", () => {
     await reveal?.trigger("click");
     expect(wrapper.get("#host-secret").attributes("type")).toBe("password");
     expect((wrapper.get("#host-secret").element as HTMLInputElement).value).toBe("l0gin pa$$");
+  });
+
+  it("keeps connect visible and stashes secondary actions in a row menu", async () => {
+    setup([sampleHost()]);
+    const wrapper = await mountView(testRouter());
+
+    expect(wrapper.find(".actions-cell .button--primary").text()).toContain("连接");
+    expect(wrapper.findAll(".actions-cell button").some((b) => b.text() === "文件")).toBe(false);
+    expect(wrapper.findAll(".actions-cell button").some((b) => b.text() === "编辑")).toBe(false);
+    expect(wrapper.findAll(".actions-cell button").some((b) => b.text() === "删除")).toBe(false);
+
+    await openHostMenu(wrapper);
+    expect(hostMenuItems(wrapper)).toEqual(["文件", "编辑", "删除"]);
   });
 
   it("opens a session and stays on the hosts workspace", async () => {
@@ -493,9 +527,8 @@ describe("HostsView", () => {
     });
     const wrapper = await mountView(testRouter());
 
-    const editButton = wrapper.findAll("button").find((button) => button.text() === "编辑");
-    await editButton?.trigger("click");
-    await flushPromises();
+    await openHostMenu(wrapper);
+    await clickHostMenuItem(wrapper, "编辑");
 
     const forgetButton = wrapper
       .findAll("button")
@@ -512,11 +545,8 @@ describe("HostsView", () => {
     const fixtures = setup([sampleHost()]);
     const wrapper = await mountView(testRouter());
 
-    const deleteButton = wrapper
-      .findAll("button")
-      .find((button) => button.text() === "删除");
-    await deleteButton?.trigger("click");
-    await flushPromises();
+    await openHostMenu(wrapper);
+    await clickHostMenuItem(wrapper, "删除");
 
     const confirm = wrapper
       .findAll("button")
@@ -580,11 +610,8 @@ describe("HostsView", () => {
     });
     const wrapper = await mountView(testRouter());
 
-    const deleteButton = wrapper
-      .findAll("button")
-      .find((button) => button.text() === "删除");
-    await deleteButton?.trigger("click");
-    await flushPromises();
+    await openHostMenu(wrapper);
+    await clickHostMenuItem(wrapper, "删除");
     const dialogConfirm = wrapper
       .findAll(".dialog button")
       .find((button) => button.text() === "删除");
@@ -607,11 +634,8 @@ describe("HostsView", () => {
     });
     const wrapper = await mountView(testRouter());
 
-    const deleteButton = wrapper
-      .findAll("button")
-      .find((button) => button.text() === "删除");
-    await deleteButton?.trigger("click");
-    await flushPromises();
+    await openHostMenu(wrapper);
+    await clickHostMenuItem(wrapper, "删除");
 
     expect(wrapper.text()).toContain("否则删除会被拒绝");
     expect(wrapper.text()).toContain("Nginx");

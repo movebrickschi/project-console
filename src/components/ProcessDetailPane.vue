@@ -24,6 +24,7 @@ import {
 } from "../utils/processActions";
 import HostLogPane from "./HostLogPane.vue";
 import NotifyChannelForm from "./NotifyChannelForm.vue";
+import SelectMenu from "./SelectMenu.vue";
 
 const props = defineProps<{
   sessionId: SshSessionId;
@@ -376,16 +377,14 @@ async function toggleWatch(): Promise<void> {
           </p>
           <div v-if="channels.items.length" class="channel-pick">
             <label class="meta" for="watch-channel">发到</label>
-            <select
+            <SelectMenu
               id="watch-channel"
-              v-model="selectedChannelId"
-              class="select channel-select"
-              :disabled="creatingChannel"
-            >
-              <option v-for="channel in channels.items" :key="channel.id" :value="channel.id">
-                {{ channel.name }}
-              </option>
-            </select>
+              class="channel-select"
+              :model-value="selectedChannelId ?? ''"
+              :disabled="creatingChannel || selectedChannelId === null"
+              :options="channels.items.map((channel) => ({ value: channel.id, label: channel.name }))"
+              @update:model-value="selectedChannelId = $event"
+            />
             <button
               v-if="!creatingChannel"
               type="button"

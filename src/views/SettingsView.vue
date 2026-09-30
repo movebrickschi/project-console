@@ -10,6 +10,7 @@ import ConfirmDialog from "../components/ConfirmDialog.vue";
 import ErrorNotice from "../components/ErrorNotice.vue";
 import LoadingState from "../components/LoadingState.vue";
 import NotifyChannelForm from "../components/NotifyChannelForm.vue";
+import SelectMenu from "../components/SelectMenu.vue";
 import { useCommandsStore } from "../stores/commands";
 import { useConnectionStore } from "../stores/connection";
 import { useNotifyChannelsStore } from "../stores/notifyChannels";
@@ -43,7 +44,7 @@ const maxTotalMib = ref(512);
 const maxFilesPerCommand = ref(64);
 const maxRunsPerCommand = ref(200);
 const terminalBackgroundPath = ref<string | null>(null);
-const terminalBackgroundOpacity = ref(22);
+const terminalBackgroundOpacity = ref(14);
 
 const info = ref<DaemonInfo | null>(null);
 const infoError = ref<DaemonError | null>(null);
@@ -322,11 +323,7 @@ onMounted(async () => {
       <div class="body">
         <div class="field">
           <label for="setting-theme">主题</label>
-          <select id="setting-theme" v-model="theme" class="select">
-            <option v-for="option in THEMES" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
+          <SelectMenu id="setting-theme" v-model="theme" :options="THEMES" />
           <p class="field-hint">当前生效：{{ ui.resolvedTheme === "dark" ? "深色" : "浅色" }}</p>
         </div>
 
