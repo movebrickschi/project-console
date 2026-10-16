@@ -1,5 +1,5 @@
 ﻿import { flushPromises } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AttachShellSessionParams, AttachShellSessionResult, ShellDataChunk } from "../api/generated";
 import { installFakeHost, sampleShellSession } from "../test/harness";
@@ -67,5 +67,105 @@ describe("shellSessions store", () => {
     await flushPromises();
     expect(text).toContain("still-here");
     dispose();
+  });
+
+  it("keeps one subscription when the daemon reports dropped events", async () => {
+    // events.dropped bumps the session epoch on the same daemon session. The
+    // store used to re-subscribe each time, stacking duplicates so every chunk
+    // arrived N times and the queue overflowed again.
+    let subscribes = 0;
+    let attaches = 0;
+    const host = installFakeHost({
+      "events.subscribe": () => {
+        subscribes += 1;
+        return { subscriptionId: `sub-${subscribes}` };
+      },
+      "shell.list": () => ({ items: [sampleShellSession({ id: SESSION_ID, lastSeq: 1 })] }),
+      "shell.attach": (_params: AttachShellSessionParams): AttachShellSessionResult => {
+        attaches += 1;
+        return {
+          session: sampleShellSession({ id: SESSION_ID, lastSeq: 1 }),
+          chunks: [chunk(1, "x")],
+          firstAvailableSeq: 1,
+          more: false,
+        };
+      },
+    });
+
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useShellSessionsStore();
+    await store.ensureLoaded();
+    const dispose = store.registerSink(SESSION_ID, () => {});
+    await flushPromises();
+    const subscribesBefore = subscribes;
+    const attachesBefore = attaches;
+
+    for (let round = 0; round < 3; round += 1) {
+      host.emitEvent({
+        subscriptionId: "sub-1",
+        topic: "events",
+        occurredAt: "2026-08-13T08:00:00Z",
+        type: "events.dropped",
+        payload: { count: 5 },
+      } as never);
+      await flushPromises();
+    }
+
+    expect(subscribes).toBe(subscribesBefore);
+    // Recovery still happens: the watched terminal is re-synchronized.
+    expect(attaches).toBeGreaterThan(attachesBefore);
+    dispose();
+  });
+
+  it("never re-selects a dismissed session when the list is reloaded", async () => {
+    installFakeHost({
+      "events.subscribe": () => ({ subscriptionId: "sub-1" }),
+      // The daemon still lists the closed console until it is reaped.
+      "shell.list": () => ({
+        items: [sampleShellSession({ id: "shell-a" }), sampleShellSession({ id: "shell-b" })],
+      }),
+      "shell.close": () => ({}),
+    });
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useShellSessionsStore();
+    await store.ensureLoaded();
+    expect(store.activeSessionId).toBe("shell-b");
+
+    await store.close("shell-b");
+    expect(store.activeSessionId).toBe("shell-a");
+    store.activeSessionId = null;
+    await store.refresh();
+    expect(store.sessions.map((session) => session.id)).toEqual(["shell-a"]);
+    expect(store.activeSessionId).toBe("shell-a");
+  });
+
+  it("drops input to an ended console and reports a failing write once", async () => {
+    const host = installFakeHost({
+      "events.subscribe": () => ({ subscriptionId: "sub-1" }),
+      "shell.list": () => ({
+        items: [
+          sampleShellSession({ id: "shell-live", state: "connected" }),
+          sampleShellSession({ id: "shell-ended", state: "closed" }),
+        ],
+      }),
+      "shell.write": () => {
+        throw { code: -32000, message: "pipe closed" };
+      },
+    });
+    await useConnectionStore().initialize();
+    const store = useShellSessionsStore();
+    const ui = useUiStore();
+    const reportError = vi.spyOn(ui, "reportError");
+    await store.ensureLoaded();
+
+    await store.sendInput("shell-ended", "x");
+    expect(host.calls.some((call) => call.method === "shell.write")).toBe(false);
+
+    await store.sendInput("shell-live", "a");
+    await store.sendInput("shell-live", "b");
+    expect(host.calls.filter((call) => call.method === "shell.write")).toHaveLength(2);
+    expect(reportError).toHaveBeenCalledTimes(1);
   });
 });

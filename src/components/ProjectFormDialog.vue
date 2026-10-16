@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { hasOpenPopup, useDialogFocus } from "../composables/dialogFocus";
 
 import { pickDirectory } from "../api/dialog";
 import { toDaemonError, type DaemonError } from "../api/errors";
@@ -122,6 +123,10 @@ function onKeydown(event: KeyboardEvent): void {
     return;
   }
   if (event.key === "Escape") {
+    // An open SelectMenu takes this Esc; the dialog closes on the next one.
+    if (hasOpenPopup(dialogRoot.value)) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (!submitting.value) {
@@ -187,6 +192,10 @@ async function submit(): Promise<void> {
     submitting.value = false;
   }
 }
+
+// This dialog focuses its own field and traps Tab; also hand focus back to
+// the control that opened it.
+useDialogFocus({ isOpen: () => props.open, root: dialogRoot, trap: false, initialFocus: false });
 </script>
 
 <template>

@@ -59,6 +59,8 @@ const pickerOpen = ref(false);
 const pickerQuery = ref("");
 const pickerHosts = ref<Host[]>([]);
 const pickerLoading = ref(false);
+/** Why the host list could not load; shown in the picker with a retry. */
+const pickerError = ref<string | null>(null);
 const pickerBusy = ref(false);
 const shortcutsOpen = ref(false);
 const paletteOpen = ref(false);
@@ -291,6 +293,23 @@ function openMenu(tab: WorkspaceTab, event: MouseEvent): void {
   menuY.value = event.clientY;
 }
 
+/** Shift+F10 / the context-menu key: the tab's actions without a mouse. */
+function onTabKey(tab: WorkspaceTab, event: KeyboardEvent): void {
+  if (event.key === "F2" && tab.kind === "shell") {
+    event.preventDefault();
+    startRename(tab);
+    return;
+  }
+  if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) {
+    return;
+  }
+  event.preventDefault();
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  menuTabKey.value = tab.key;
+  menuX.value = rect.left;
+  menuY.value = rect.bottom;
+}
+
 function closeMenu(): void {
   menuTabKey.value = null;
 }
@@ -330,6 +349,11 @@ async function commitRename(): Promise<void> {
 }
 
 function onRenameKey(event: KeyboardEvent): void {
+  // An IME is still composing (Chinese input): Enter picks the candidate,
+  // it must not submit a half-typed value.
+  if (event.isComposing || event.keyCode === 229) {
+    return;
+  }
   if (event.key === "Enter") {
     event.preventDefault();
     void commitRename();
@@ -389,7 +413,9 @@ function onDocumentKey(event: KeyboardEvent): void {
   if (!event.ctrlKey || event.key !== "Tab" || event.altKey || event.metaKey) {
     return;
   }
-  if (tabs.value.length === 0) {
+  // A modal dialog owns the keyboard; switching tabs behind it would leave the
+  // dialog pointing at a session the operator can no longer see.
+  if (tabs.value.length === 0 || document.querySelector('[aria-modal="true"]') !== null) {
     return;
   }
   event.preventDefault();
@@ -414,18 +440,27 @@ async function togglePicker(): Promise<void> {
   }
   pickerOpen.value = true;
   pickerQuery.value = "";
-  pickerLoading.value = true;
   document.addEventListener("pointerdown", onPickerPointerDown, true);
+  await loadPickerHosts();
+  await nextTick();
+  pickerSearchEl.value?.focus();
+}
+
+/**
+ * A failed load used to leave the picker saying 「还没有登记主机」 with no way
+ * to try again short of closing and reopening it.
+ */
+async function loadPickerHosts(): Promise<void> {
+  pickerLoading.value = true;
+  pickerError.value = null;
   try {
     const result = await api.listHosts({ query: null });
     pickerHosts.value = result.items;
   } catch (caught) {
-    ui.reportError(toDaemonError(caught), "加载主机列表失败");
+    pickerError.value = toDaemonError(caught).message;
   } finally {
     pickerLoading.value = false;
   }
-  await nextTick();
-  pickerSearchEl.value?.focus();
 }
 
 async function openLocalShell(): Promise<void> {
@@ -709,6 +744,7 @@ onBeforeUnmount(() => {
           :title="tab.kind === 'shell' ? `${tabTitle(tab)}（双击重命名）` : tabTitle(tab)"
           @click="activate(tab)"
           @dblclick.prevent="startRename(tab)"
+          @keydown="onTabKey(tab, $event)"
         >
           <span class="state-dot" :data-variant="stateVariant(tab.session.state)"></span>
           <AppIcon v-if="tab.kind === 'sftp'" class="tab-kind" name="files" />
@@ -769,6 +805,10 @@ onBeforeUnmount(() => {
             />
           </div>
           <p v-if="pickerLoading" class="picker-empty muted">加载主机…</p>
+          <p v-else-if="pickerError !== null" class="picker-empty" role="alert">
+            加载主机列表失败：{{ pickerError }}
+            <button type="button" class="button button--small" @click="loadPickerHosts">重试</button>
+          </p>
           <p v-else-if="pickerHosts.length === 0" class="picker-empty muted">
             还没有登记主机。关闭后可在主机列表里新增。
           </p>

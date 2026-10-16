@@ -5,7 +5,15 @@
  * 注释会保留，空行会收掉。
  */
 
-export type IniLeaf = { kind: "comment"; text: string } | { kind: "pair"; key: string; value: string };
+export type IniLeaf =
+  | { kind: "comment"; text: string }
+  | {
+      kind: "pair";
+      key: string;
+      value: string;
+      /** Quote the value had in the file, so a visual save writes it back the same way. */
+      quote?: '"' | "'";
+    };
 
 export type IniNode = IniLeaf | { kind: "section"; name: string; children: IniLeaf[] };
 
@@ -36,28 +44,46 @@ export function iniStyleOf(fileName: string): IniStyle {
   return "ini";
 }
 
-function unquote(value: string): string {
-  if (value.length >= 2) {
-    const start = value[0];
-    const end = value[value.length - 1];
-    if ((start === '"' && end === '"') || (start === "'" && end === "'")) {
-      return value.slice(1, -1).replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+function unquote(raw: string): { value: string; quote?: '"' | "'" } {
+  if (raw.length >= 2) {
+    const start = raw[0];
+    const end = raw[raw.length - 1];
+    if (start === "'" && end === "'") {
+      // Single quotes are literal in .env and shell; unescaping here changed
+      // `'C:\\x'` into `C:\x` on the next save.
+      return { value: raw.slice(1, -1), quote: "'" };
+    }
+    if (start === '"' && end === '"') {
+      return {
+        value: raw.slice(1, -1).replace(/\\(["\\])/g, "$1"),
+        quote: '"',
+      };
     }
   }
-  return value;
+  return { value: raw };
 }
 
-function quoteValue(value: string, style: IniStyle): string {
+function doubleQuote(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * Plain ini / .properties / systemd files treat quotes as part of the value,
+ * so they are only added there when the value could not survive without them
+ * (edge whitespace or a leading quote). .env follows shell rules.
+ */
+function quoteValue(value: string, style: IniStyle, quote?: '"' | "'"): string {
+  if (quote === "'" && !value.includes("'")) {
+    return `'${value}'`;
+  }
+  if (quote !== undefined) {
+    return doubleQuote(value);
+  }
   if (value === "") {
     return "";
   }
-  if (style === "env" && !/[\s#;='"]/.test(value)) {
-    return value;
-  }
-  if (style === "ini" && !/[\s#;='"]/.test(value)) {
-    return value;
-  }
-  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const needs = style === "env" ? /[\s#'"\\]/.test(value) : /^\s|\s$|^["']/.test(value);
+  return needs ? doubleQuote(value) : value;
 }
 
 function parseLeaf(line: string, lineNumber: number): IniLeaf | { kind: "blank" } | IniParseErr {
@@ -80,7 +106,10 @@ function parseLeaf(line: string, lineNumber: number): IniLeaf | { kind: "blank" 
   if (key === "") {
     return { ok: false, message: `第 ${lineNumber} 行键名为空`, line: lineNumber };
   }
-  return { kind: "pair", key, value: unquote(line.slice(eq + 1).trim()) };
+  const parsed = unquote(line.slice(eq + 1).trim());
+  return parsed.quote === undefined
+    ? { kind: "pair", key, value: parsed.value }
+    : { kind: "pair", key, value: parsed.value, quote: parsed.quote };
 }
 
 export function parseIni(source: string): IniParseResult {
@@ -116,7 +145,7 @@ function serializeLeaf(node: IniLeaf, style: IniStyle): string {
   if (node.kind === "comment") {
     return node.text === "" ? "#" : `# ${node.text}`;
   }
-  const value = quoteValue(node.value, style);
+  const value = quoteValue(node.value, style, node.quote);
   return style === "env" ? `${node.key}=${value}` : `${node.key} = ${value}`;
 }
 

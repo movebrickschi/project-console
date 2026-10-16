@@ -8,4 +8,10 @@ files: Array<string>,
 /**
  * Directory prefixes; any path under these is allowed for transfer.
  */
-dirs: Array<string>, };
+dirs: Array<string>, 
+/**
+ * Exact files the host approved as a download target. A download
+ * overwrites its local path, so a read grant (a file inside a picked
+ * folder) is not enough for it. Older hosts omit this field.
+ */
+writableFiles: Array<string>, };

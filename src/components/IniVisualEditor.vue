@@ -46,8 +46,24 @@ function commit(next: IniDocument): void {
   emit("update:modelValue", serializeIni(next, props.iniStyle));
 }
 
+function pairAt(path: number[]) {
+  const [head, tail] = path;
+  const top = head === undefined ? undefined : document.value.children[head];
+  const node = tail === undefined || top?.kind !== "section" ? top : top.children[tail];
+  return node?.kind === "pair" ? node : null;
+}
+
 function updatePair(path: number[], key: string, value: string): void {
-  commit(replaceIniNode(document.value, path, { kind: "pair", key, value }));
+  // Keep the quote style the file used so editing one value does not
+  // requote or unquote it.
+  const quote = pairAt(path)?.quote;
+  commit(
+    replaceIniNode(
+      document.value,
+      path,
+      quote === undefined ? { kind: "pair", key, value } : { kind: "pair", key, value, quote },
+    ),
+  );
 }
 
 function updateComment(path: number[], text: string): void {

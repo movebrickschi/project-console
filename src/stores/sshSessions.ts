@@ -7,7 +7,7 @@ import type { Host, HostId, SshSessionId, SshSessionInfo, SubscriptionId } from 
 import { bytesToBase64 } from "../utils/base64";
 import { useConnectionStore } from "./connection";
 import { useHostMonitorStore } from "./hostMonitor";
-import { createSessionStream, type DataSink } from "./sessionStream";
+import { createSessionStream, type DataSink, type SinkHooks } from "./sessionStream";
 import { useUiStore } from "./ui";
 import { useWorkspaceTabsStore } from "./workspaceTabs";
 
@@ -84,6 +84,8 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
 
   /** Single-flight so concurrent open/refresh share one subscribe RPC. */
   let subscribeFlight: Promise<void> | null = null;
+  /** `connection.daemonEpoch` the current subscription was made under. */
+  let subscribedEpoch = -1;
 
   async function ensureSubscribed(): Promise<void> {
     if (subscriptionId.value !== null) {
@@ -94,8 +96,10 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
       return;
     }
     subscribeFlight = (async () => {
+      const epoch = connection.daemonEpoch;
       const result = await api.subscribe({ topics: ["ssh"], runIds: [] });
       subscriptionId.value = result.subscriptionId;
+      subscribedEpoch = epoch;
     })();
     try {
       await subscribeFlight;
@@ -114,12 +118,12 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
       error.value = null;
       if (
         activeSessionId.value !== null &&
-        !result.items.some((session) => session.id === activeSessionId.value)
+        !sessions.value.some((session) => session.id === activeSessionId.value)
       ) {
-        activeSessionId.value = result.items.at(-1)?.id ?? null;
+        activeSessionId.value = sessions.value.at(-1)?.id ?? null;
       }
-      if (activeSessionId.value === null && result.items.length > 0) {
-        activeSessionId.value = result.items.at(-1)?.id ?? null;
+      if (activeSessionId.value === null && sessions.value.length > 0) {
+        activeSessionId.value = sessions.value.at(-1)?.id ?? null;
       }
     } catch (caught) {
       error.value = toDaemonError(caught);
@@ -166,7 +170,17 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
   }
 
   /** Writes raw bytes to the PTY, splitting oversized payloads into chunks. */
+  /** Sessions whose last write failed; the next failure stays quiet. */
+  const inputFailed = new Set<SshSessionId>();
+
   async function sendBytes(sessionId: SshSessionId, bytes: Uint8Array): Promise<boolean> {
+    const state = sessions.value.find((session) => session.id === sessionId)?.state;
+    if (state === "closed" || state === "failed") {
+      // The pane already says the session ended. Keystrokes, and the replies
+      // xterm generates on its own (focus, cursor reports), used to raise one
+      // error toast each.
+      return false;
+    }
     try {
       for (let index = 0; index < bytes.length; index += INPUT_CHUNK_BYTES) {
         await api.writeSshSession({
@@ -174,9 +188,13 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
           dataBase64: bytesToBase64(bytes.subarray(index, index + INPUT_CHUNK_BYTES)),
         });
       }
+      inputFailed.delete(sessionId);
       return true;
     } catch (caught) {
-      ui.reportError(toDaemonError(caught), "发送终端输入失败");
+      if (!inputFailed.has(sessionId)) {
+        inputFailed.add(sessionId);
+        ui.reportError(toDaemonError(caught), "发送终端输入失败");
+      }
       return false;
     }
   }
@@ -358,7 +376,11 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
   watch(
     () => connection.sessionEpoch,
     (epoch) => {
-      subscriptionId.value = null;
+      // `events.dropped` bumps the epoch on the same daemon session, where this
+      // subscription is still live; re-subscribing would stack a duplicate.
+      if (subscribedEpoch !== connection.daemonEpoch) {
+        subscriptionId.value = null;
+      }
       if (epoch === 0) {
         return;
       }
@@ -383,8 +405,8 @@ export const useSshSessionsStore = defineStore("sshSessions", () => {
     duplicate,
     reconnect,
     attach: stream.attach,
-    registerSink: (sessionId: SshSessionId, sink: DataSink) =>
-      stream.registerSink(sessionId, sink),
+    registerSink: (sessionId: SshSessionId, sink: DataSink, hooks?: SinkHooks) =>
+      stream.registerSink(sessionId, sink, hooks),
     sendInput,
     sendBytes,
     resize,

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { useDialogFocus } from "../composables/dialogFocus";
 
 import { daemonErrorMessage, toDaemonError } from "../api/errors";
 import type { HostConnection, HostProcess, SshSessionInfo } from "../api/generated";
@@ -796,6 +797,11 @@ function filterConnections(
       (item.pid !== null && String(item.pid).includes(q)),
   );
 }
+
+const focusRoot = ref<HTMLElement | null>(null);
+// Move focus in on open, keep Tab inside, and hand focus back on close, so
+// keys stop reaching the terminal underneath.
+useDialogFocus({ isOpen: () => props.open, root: focusRoot });
 </script>
 
 <template>
@@ -808,6 +814,7 @@ function filterConnections(
         @click.self="requestClose"
       >
         <section
+          ref="focusRoot"
           class="dialog card inspect"
           :class="{ 'inspect--resizing': frame.resizing, 'inspect--col-resizing': colResizing }"
           :style="frame.style"
@@ -1131,6 +1138,7 @@ function filterConnections(
             :error="monitor.containerDetailsError ? daemonErrorMessage(monitor.containerDetailsError) : null"
             @close="monitor.clearProcessDetails()"
             @back="monitor.showProcessPane()"
+            @retry="monitor.retryContainerDetails(session.id)"
             @restart="requestContainerRestart"
             @stop="requestContainerStop"
             @open-process="openMember"
@@ -1151,6 +1159,7 @@ function filterConnections(
             @restart="requestRestart"
             @stop="requestStop"
             @reload="requestReload"
+            @retry="monitor.retryProcessDetails(session.id)"
             @kill="requestPaneKill"
             @open-container="openContainer"
             @open-path="openRemotePath"

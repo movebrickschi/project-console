@@ -294,7 +294,15 @@ export const useRunsStore = defineStore("runs", () => {
   function applyRun(run: Run, announce: boolean): void {
     const previous = history(run.commandId).find((candidate) => candidate.id === run.id);
     upsert(run);
-    if (!announce || !becameFinished(previous, run) || operatorEndedTheRun(run, previous)) {
+    if (!announce || !becameFinished(previous, run)) {
+      return;
+    }
+    if (operatorEndedTheRun(run, previous)) {
+      // Not announced, but it still has to leave a pending sweep, or that
+      // sweep's summary toast would wait forever for it.
+      if (outcomeBatch?.remaining.delete(run.commandId) === true) {
+        settleOutcomeBatch();
+      }
       return;
     }
     onRunFinished(run);

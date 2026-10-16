@@ -16,6 +16,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   back: [];
+  retry: [];
   restart: [];
   stop: [];
   openProcess: [process: HostProcess];
@@ -70,7 +71,10 @@ function openLog(source: LogSourceRef): void {
     </header>
     <p class="hint muted">容器操作会作用于其中的全部进程。</p>
     <p v-if="loading && !monitor.logView" class="muted">正在读取容器 …</p>
-    <p v-if="error && !monitor.logView" class="error">{{ error }}</p>
+    <p v-if="error && !monitor.logView" class="error" role="alert">
+      {{ error }}
+      <button type="button" class="button button--small" :disabled="loading" @click="emit('retry')">重试</button>
+    </p>
 
     <HostLogPane
       v-if="monitor.logView"

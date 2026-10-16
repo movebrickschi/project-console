@@ -69,10 +69,18 @@ export const useProjectsStore = defineStore("projects", () => {
   }
 
   /** Reloads the authoritative list snapshot, back to the first page. */
+  /** Bumped per refresh; a reply for older filters (or a stale page) is dropped. */
+  let listSeq = 0;
+
   async function refresh(): Promise<void> {
+    listSeq += 1;
+    const seq = listSeq;
     loading.value = true;
     try {
       const result = await api.listProjects(listParams(0));
+      if (seq !== listSeq) {
+        return;
+      }
       items.value = result.items;
       total.value = result.total;
       error.value = null;
@@ -81,9 +89,13 @@ export const useProjectsStore = defineStore("projects", () => {
         details.value[project.id] = project;
       }
     } catch (caught) {
-      error.value = toDaemonError(caught);
+      if (seq === listSeq) {
+        error.value = toDaemonError(caught);
+      }
     } finally {
-      loading.value = false;
+      if (seq === listSeq) {
+        loading.value = false;
+      }
     }
   }
 
@@ -93,8 +105,12 @@ export const useProjectsStore = defineStore("projects", () => {
       return;
     }
     loadingMore.value = true;
+    const seq = listSeq;
     try {
       const result = await api.listProjects(listParams(items.value.length));
+      if (seq !== listSeq) {
+        return;
+      }
       const known = new Set(items.value.map((project) => project.id));
       items.value = [
         ...items.value,

@@ -169,34 +169,35 @@ function secondaryLabel(host: Host): string {
       <div v-else class="host-list" role="list">
         <section v-for="section in visibleGroups" :key="section.group || '·'" class="host-group">
           <h2 class="host-group-title">{{ section.group === "" ? "未分组" : section.group }}</h2>
-          <button
-            v-for="host in section.hosts"
-            :key="host.id"
-            type="button"
-            class="host-row"
-            role="listitem"
-            :disabled="busyId !== null"
-            :title="`${host.username}@${host.address}:${host.port}`"
-            @click="openPrimary(host)"
-          >
-            <span class="host-copy">
-              <strong class="host-name">{{ host.name }}</strong>
-              <span class="host-endpoint muted">
-                {{ host.username }}@{{ host.address }}:{{ host.port }}
+          <!-- Sibling buttons: the secondary action used to be a span nested in
+               the row button, unreachable by keyboard. -->
+          <div v-for="host in section.hosts" :key="host.id" class="host-item" role="listitem">
+            <button
+              type="button"
+              class="host-row"
+              :disabled="busyId !== null"
+              :title="`${host.username}@${host.address}:${host.port}`"
+              @click="openPrimary(host)"
+            >
+              <span class="host-copy">
+                <strong class="host-name">{{ host.name }}</strong>
+                <span class="host-endpoint muted">
+                  {{ host.username }}@{{ host.address }}:{{ host.port }}
+                </span>
               </span>
-            </span>
-            <span class="host-actions">
               <span class="host-primary">{{ busyId === host.id ? "打开中…" : primaryLabel }}</span>
-              <span
-                class="host-secondary"
-                :aria-label="secondaryLabel(host)"
-                :title="secondaryLabel(host)"
-                @click.stop="openSecondary(host)"
-              >
-                <AppIcon :name="mode === 'ssh' ? 'files' : 'terminal'" />
-              </span>
-            </span>
-          </button>
+            </button>
+            <button
+              type="button"
+              class="host-secondary"
+              :disabled="busyId !== null"
+              :aria-label="secondaryLabel(host)"
+              :title="secondaryLabel(host)"
+              @click="openSecondary(host)"
+            >
+              <AppIcon :name="mode === 'ssh' ? 'files' : 'terminal'" />
+            </button>
+          </div>
         </section>
       </div>
     </aside>
@@ -265,7 +266,15 @@ function secondaryLabel(host: Host): string {
   text-transform: uppercase;
 }
 
+.host-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .host-row {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -308,13 +317,6 @@ function secondaryLabel(host: Host): string {
   font-size: 11px;
 }
 
-.host-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-1);
-}
-
 .host-primary {
   color: var(--accent);
   font-size: 12px;
@@ -322,6 +324,11 @@ function secondaryLabel(host: Host): string {
 }
 
 .host-secondary {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
   display: grid;
   place-items: center;
   width: 28px;
@@ -330,7 +337,12 @@ function secondaryLabel(host: Host): string {
   color: var(--text-muted);
 }
 
-.host-secondary:hover {
+.host-secondary:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.host-secondary:hover:not(:disabled) {
   color: var(--text-default);
   background: var(--surface-active);
 }

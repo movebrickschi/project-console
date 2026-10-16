@@ -158,6 +158,11 @@ export function useTerminalFind(options: {
   }
 
   function onFindInputKeydown(event: KeyboardEvent): void {
+    // An IME is still composing (Chinese input): Enter picks the candidate,
+    // it must not submit a half-typed value.
+    if (event.isComposing || event.keyCode === 229) {
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       if (event.shiftKey) {

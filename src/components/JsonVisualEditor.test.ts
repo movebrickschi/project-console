@@ -23,6 +23,20 @@ describe("JsonVisualEditor", () => {
     expect(JSON.parse(lastSource(wrapper))).toEqual({ port: 443 });
   });
 
+  it("keeps the old number when the field is cleared or invalid", async () => {
+    const wrapper = mount(JsonVisualEditor, {
+      props: { modelValue: '{"port":80}', syntax: "json" },
+    });
+    const port = wrapper.findAll("input").find((input) => {
+      return (input.element as HTMLInputElement).value === "80";
+    });
+    await port?.setValue("");
+    await port?.trigger("change");
+    const emitted = wrapper.emitted("update:modelValue") ?? [];
+    expect(emitted.every(([source]) => JSON.parse(source as string).port === 80)).toBe(true);
+    expect((port?.element as HTMLInputElement).value).toBe("80");
+  });
+
   it("edits a yaml mapping", async () => {
     const wrapper = mount(JsonVisualEditor, {
       props: { modelValue: "port: 80\n", syntax: "yaml" },

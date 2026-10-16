@@ -50,18 +50,30 @@ export const useHostsStore = defineStore("hosts", () => {
       .map(([group, hosts]) => ({ group, hosts }));
   });
 
+  /** Bumped per refresh so a slower reply for an older search cannot win. */
+  let refreshSeq = 0;
+
   async function refresh(): Promise<void> {
+    refreshSeq += 1;
+    const seq = refreshSeq;
     loading.value = true;
     try {
       const trimmed = query.value.trim();
       const result = await api.listHosts({ query: trimmed === "" ? null : trimmed });
+      if (seq !== refreshSeq) {
+        return;
+      }
       items.value = result.items;
       error.value = null;
       loaded.value = true;
     } catch (caught) {
-      error.value = toDaemonError(caught);
+      if (seq === refreshSeq) {
+        error.value = toDaemonError(caught);
+      }
     } finally {
-      loading.value = false;
+      if (seq === refreshSeq) {
+        loading.value = false;
+      }
     }
   }
 

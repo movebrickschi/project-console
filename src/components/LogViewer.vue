@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { writeClipboard } from "../utils/clipboard";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import type { LogStream, RunId } from "../api/generated";
@@ -351,10 +352,9 @@ async function copyRows(): Promise<void> {
   // Stripped again here rather than reusing `plain`, which is lowercased for
   // searching and would hand back something the process never printed.
   const text = rows.map((row) => stripAnsi(row.text)).join("\n");
-  try {
-    await navigator.clipboard.writeText(text);
+  if (await writeClipboard(text)) {
     ui.notify("success", `已复制 ${rows.length} 行`);
-  } catch {
+  } else {
     ui.notify("error", "无法访问剪贴板，请手动选择文本复制");
   }
 }

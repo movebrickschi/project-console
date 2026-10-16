@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { useDialogFocus } from "../composables/dialogFocus";
 
 import type { SftpEntry } from "../api/generated";
 import {
@@ -74,12 +75,18 @@ watch(
     }
   },
 );
+
+const focusRoot = ref<HTMLElement | null>(null);
+// Move focus in on open, keep Tab inside, and hand focus back on close, so
+// keys stop reaching the terminal underneath.
+useDialogFocus({ isOpen: () => props.open && props.entry !== null, root: focusRoot });
 </script>
 
 <template>
   <Transition name="dialog">
     <div v-if="open && entry !== null" class="overlay" @click.self="requestCancel">
       <div
+        ref="focusRoot"
         class="dialog card"
         role="dialog"
         aria-modal="true"

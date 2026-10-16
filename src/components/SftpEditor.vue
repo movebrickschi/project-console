@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
-import { useSftpStore } from "../stores/sftp";
+import { AUTO_SAVE_DELAY_MS, useSftpStore } from "../stores/sftp";
 import { useUiStore } from "../stores/ui";
 import { detectEditorLanguage, languageLabel, visualKindOf } from "../utils/editorLanguage";
 import { formatDocument, supportsFormat } from "../utils/formatDocument";
@@ -29,6 +29,9 @@ const sftp = useSftpStore();
 const ui = useUiStore();
 
 type EditorMode = "visual" | "source";
+
+/** Footer hint follows the store's real debounce instead of a hard-coded 1 秒. */
+const autoSaveSeconds = AUTO_SAVE_DELAY_MS / 1000;
 
 const cursorLine = ref(1);
 const cursorColumn = ref(1);
@@ -259,7 +262,7 @@ onBeforeUnmount(() => {
         自动换行
       </label>
       <span class="editor-shortcut">
-        Ctrl+S 立即保存 · 停止输入 1 秒自动保存<span v-if="mode === 'source'"> · Ctrl+F 查找</span>
+        Ctrl+S 立即保存 · 停止输入 {{ autoSaveSeconds }} 秒自动保存<span v-if="mode === 'source'"> · Ctrl+F 查找</span>
         <span v-if="formatSupported"> · Shift+Alt+F 格式化</span>
       </span>
     </footer>

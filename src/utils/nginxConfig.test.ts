@@ -54,6 +54,16 @@ http {
 `;
 
 describe("parseNginx", () => {
+  it("keeps ${var} and mid-word # inside one argument", () => {
+    const result = parseNginx("location / {\n    proxy_pass http://${backend}/a#b;\n}\n");
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(serializeNginx(result.document)).toBe(
+        "location / {\n    proxy_pass http://${backend}/a#b;\n}\n",
+      );
+    }
+  });
+
   it("parses nested http/server/location blocks and keeps comments", () => {
     const result = parseNginx(SAMPLE);
     expect(result.ok).toBe(true);

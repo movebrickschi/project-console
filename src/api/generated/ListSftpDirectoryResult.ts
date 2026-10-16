@@ -5,4 +5,9 @@ export type ListSftpDirectoryResult = {
 /**
  * Canonical absolute path that was actually listed.
  */
-path: string, entries: Array<SftpEntry>, };
+path: string, entries: Array<SftpEntry>, 
+/**
+ * Entries left out so the reply fits one IPC frame. Directories sort
+ * first, so the omitted ones are the last files by name.
+ */
+omitted?: number, };

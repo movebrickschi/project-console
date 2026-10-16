@@ -264,4 +264,29 @@ describe("RunsView", () => {
     // Hiding the filter along with its results would leave no way back.
     expect(wrapper.findAll(".tag--button").map((chip) => chip.text())).toEqual(["失败", "今天"]);
   });
+
+  it("shows a retryable error instead of an empty page when the lists fail", async () => {
+    let down = true;
+    installFakeHost({
+      "projects.list": () => {
+        if (down) {
+          throw { code: -32000, message: "daemon busy" };
+        }
+        return { items: [sampleProject()], total: 1 };
+      },
+      "commands.list": () => ({ items: [sampleCommand()] }),
+      "runs.list": () => ({ items: [] }),
+    });
+    const wrapper = await mountView(testRouter());
+
+    expect(wrapper.text()).toContain("daemon busy");
+    expect(wrapper.text()).not.toContain("还没有可观察的命令");
+
+    down = false;
+    const retry = wrapper.findAll("button").find((button) => button.text() === "重试");
+    await retry?.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("daemon busy");
+    expect(wrapper.find(".layout").exists()).toBe(true);
+  });
 });

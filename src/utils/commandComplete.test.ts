@@ -17,6 +17,7 @@ import {
   placePopup,
   retainSelection,
   type CompleteItem,
+  shellQuotePath,
 } from "./commandComplete";
 
 function history(value: string, id = value, useCount = 1) {
@@ -478,5 +479,29 @@ describe("placePopup", () => {
     });
     expect(flipped.placement).toBe("above");
     expect(flipped.top).toBeLessThan(360);
+  });
+});
+
+describe("shellQuotePath", () => {
+  it("leaves ordinary paths alone and quotes ones with spaces or quotes", () => {
+    expect(shellQuotePath("/var/log/app.log")).toBe("/var/log/app.log");
+    expect(shellQuotePath("my app.log")).toBe("'my app.log'");
+    expect(shellQuotePath("it's")).toBe("'it'\\''s'");
+    expect(shellQuotePath("~/My Docs/")).toBe("~/'My Docs'/");
+  });
+
+  it("quotes a spaced file name when a path suggestion is accepted", () => {
+    const items = buildSuggestions({
+      draft: "cat ",
+      history: [],
+      paths: [{ name: "my app.log", path: "/srv/my app.log", isDir: false }],
+      includeHistory: false,
+      includeFlags: false,
+      includePaths: true,
+      pathMode: "append",
+      pathRelative: true,
+      operandKind: "any",
+    });
+    expect(items[0]?.insert).toBe("cat 'my app.log' ");
   });
 });

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, useId, watch } from "vue";
 
 import type { RemotePathEntry, SshSessionInfo, TerminalHistoryEntry } from "../api/generated";
 import { api } from "../api/client";
+import { toDaemonError } from "../api/errors";
 import { paletteHostStyle, readCssVar } from "../composables/xtermPalette";
 import { useSshSessionsStore } from "../stores/sshSessions";
 import { useTerminalPaletteStore } from "../stores/terminalPalette";
@@ -17,6 +18,9 @@ const props = defineProps<{ session: SshSessionInfo; active: boolean }>();
 const sshSessions = useSshSessionsStore();
 const palettes = useTerminalPaletteStore();
 const ui = useUiStore();
+// One bar per SSH session is mounted at once; a fixed id would point every
+// label at the first one.
+const inputId = `terminal-command-${useId()}`;
 const input = ref("");
 const inputEl = ref<HTMLInputElement | null>(null);
 const history = ref<TerminalHistoryEntry[]>([]);
@@ -110,6 +114,11 @@ function cycleToken(delta: number): boolean {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  // An IME is still composing (Chinese input): Enter picks the candidate,
+  // it must not submit a half-typed value.
+  if (event.isComposing || event.keyCode === 229) {
+    return;
+  }
   if (event.key === "ArrowUp") {
     event.preventDefault();
     applyHistory(1);
@@ -162,7 +171,8 @@ async function loadPaths(path: string): Promise<void> {
       value: result.path,
     });
   } catch (error) {
-    pathError.value = error instanceof Error ? error.message : "无法列出目录";
+    // RPC failures arrive as plain DaemonError objects, not Error instances.
+    pathError.value = toDaemonError(error).message || "无法列出目录";
   }
 }
 
@@ -200,9 +210,9 @@ watch(
 
 <template>
   <div class="bar" :style="barStyle">
-    <label class="sr-label" for="terminal-command">命令输入</label>
+    <label class="sr-label" :for="inputId">命令输入</label>
     <input
-      id="terminal-command"
+      :id="inputId"
       ref="inputEl"
       v-model="input"
       class="input command"

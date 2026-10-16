@@ -7,10 +7,12 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import "../styles/xterm-palette.css";
 
+import { toDaemonError } from "../api/errors";
 import type { SshSessionInfo } from "../api/generated";
 import { readLocalImage } from "../api/client";
 import { useTerminalComplete } from "../composables/terminalComplete";
 import { terminalSearchDecorations, useTerminalFind } from "../composables/terminalFind";
+import { createRepaintNudge } from "../composables/terminalRepaint";
 import { useTerminalZmodem } from "../composables/terminalZmodem";
 import { readCssVar, terminalBackdropHostStyle, useXtermPalette } from "../composables/xtermPalette";
 import { LogColorizeStream } from "../utils/logColorize";
@@ -24,6 +26,7 @@ import { readClipboard, writeClipboard } from "../utils/clipboard";
 import { bindTerminalShortcuts } from "../utils/terminalShortcuts";
 import TerminalCompletePopup from "./TerminalCompletePopup.vue";
 import TerminalFindBar from "./TerminalFindBar.vue";
+import TerminalSyncNotice from "./TerminalSyncNotice.vue";
 import TerminalZmodemBar from "./TerminalZmodemBar.vue";
 
 const RESIZE_DEBOUNCE_MS = 150;
@@ -39,6 +42,22 @@ const backgroundUrl = ref<string | null>(null);
 
 const wrap = ref<HTMLElement | null>(null);
 const container = ref<HTMLElement | null>(null);
+/** Replaying the daemon scrollback failed: the pane may be missing output. */
+const syncError = ref<string | null>(null);
+const retrying = ref(false);
+
+async function retrySync(): Promise<void> {
+  if (retrying.value) {
+    return;
+  }
+  retrying.value = true;
+  syncError.value = null;
+  try {
+    await sshSessions.attach(props.session.id);
+  } finally {
+    retrying.value = false;
+  }
+}
 
 let terminal: Terminal | null = null;
 let fit: FitAddon | null = null;
@@ -49,6 +68,34 @@ let disposeFind: (() => void) | null = null;
 let colorizer: LogColorizeStream | null = null;
 let observer: ResizeObserver | null = null;
 let resizeTimer: number | null = null;
+
+const repaint = createRepaintNudge({
+  ready: () => {
+    const host = container.value;
+    return (
+      props.active &&
+      terminal !== null &&
+      host !== null &&
+      host.clientWidth >= 16 &&
+      host.clientHeight >= 16
+    );
+  },
+  size: () => (terminal === null ? null : { cols: terminal.cols, rows: terminal.rows }),
+  resize: (cols, rows) => sshSessions.resize(props.session.id, cols, rows),
+});
+/** Only the first replay after mounting starts from an empty screen. */
+let awaitingFirstReplay = true;
+
+function onFirstReplay(delivered: number): void {
+  if (!awaitingFirstReplay) {
+    return;
+  }
+  awaitingFirstReplay = false;
+  if (delivered > 0 && props.session.state === "connected") {
+    repaint.arm();
+    void repaint.run();
+  }
+}
 
 const { paletteStyle, paint, resolvedPalette } = useXtermPalette({
   scope: "remote",
@@ -179,9 +226,21 @@ onMounted(() => {
     { enabled: () => palettes.settingsOf("remote").colorizeLogs !== false },
   );
   // Replays daemon-side scrollback, then streams live output.
-  disposeSink = sshSessions.registerSink(props.session.id, (bytes, source) => {
-    zmodem.consume(bytes, source);
-  });
+  disposeSink = sshSessions.registerSink(
+    props.session.id,
+    (bytes, source) => {
+      zmodem.consume(bytes, source);
+    },
+    {
+      onReplayed: (delivered) => {
+        syncError.value = null;
+        onFirstReplay(delivered);
+      },
+      onFailed: (caught) => {
+        syncError.value = toDaemonError(caught).message;
+      },
+    },
+  );
   terminal.onData((data) => {
     if (!zmodem.handleInput(data)) {
       return;
@@ -208,6 +267,10 @@ watch(
     if (active) {
       // The tab was hidden while the layout may have changed under it.
       syncSize();
+      if (terminal !== null) {
+        terminal.refresh(0, terminal.rows - 1);
+      }
+      void repaint.run();
       terminal?.focus();
     }
   },
@@ -252,6 +315,13 @@ onBeforeUnmount(() => {
     :style="hostStyle"
   >
     <div ref="container" class="terminal-surface"></div>
+    <TerminalSyncNotice
+      v-if="syncError !== null"
+      :message="`终端输出同步失败：${syncError}`"
+      :action-label="retrying ? '重试中…' : '重试'"
+      :busy="retrying"
+      @action="retrySync"
+    />
     <TerminalZmodemBar
       v-if="zmodemProgress !== null"
       :progress="zmodemProgress"

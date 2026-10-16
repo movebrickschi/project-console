@@ -13,9 +13,13 @@ export function tokenizeCommand(command: string): CommandToken[] {
     const ch = command[index] ?? " ";
     const isEnd = index === command.length;
     const isSpace = !isEnd && quote === null && /\s/.test(ch);
-    if (quote === null && (ch === "'" || ch === '"') && start < 0) {
+    // A quote can open mid-token too (`--name="a b"`); it still keeps the
+    // spaces inside it from splitting the field.
+    if (quote === null && (ch === "'" || ch === '"') && !isEnd) {
       quote = ch;
-      start = index;
+      if (start < 0) {
+        start = index;
+      }
       continue;
     }
     if (quote !== null && ch === quote) {

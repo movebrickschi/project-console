@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useDialogFocus } from "../composables/dialogFocus";
 
 import { useTerminalPaletteStore } from "../stores/terminalPalette";
 import { useUiStore } from "../stores/ui";
@@ -93,12 +94,17 @@ function onKeydown(event: KeyboardEvent): void {
 
 onMounted(() => document.addEventListener("keydown", onKeydown, true));
 onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
+
+const focusRoot = ref<HTMLElement | null>(null);
+// Move focus in on open, keep Tab inside, and hand focus back on close, so
+// keys stop reaching the terminal underneath.
+useDialogFocus({ isOpen: () => props.open, root: focusRoot });
 </script>
 
 <template>
   <Transition name="dialog">
     <div v-if="open" class="overlay" @click.self="emit('close')">
-      <div class="dialog card" role="dialog" aria-modal="true" aria-labelledby="terminal-palette-title">
+      <div ref="focusRoot" class="dialog card" role="dialog" aria-modal="true" aria-labelledby="terminal-palette-title">
         <h2 id="terminal-palette-title">{{ heading }}</h2>
         <p class="muted dialog-lead">{{ lead }}</p>
 

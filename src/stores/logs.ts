@@ -198,6 +198,9 @@ export const useLogsStore = defineStore("logs", () => {
     }
   }
 
+  /** `connection.daemonEpoch` the current subscription was made under. */
+  let subscribedEpoch = -1;
+
   async function unsubscribe(): Promise<void> {
     const current = subscriptionId.value;
     subscriptionId.value = null;
@@ -239,6 +242,7 @@ export const useLogsStore = defineStore("logs", () => {
         return;
       }
       subscriptionId.value = subscription.subscriptionId;
+      subscribedEpoch = connection.daemonEpoch;
 
       const history = await api.tailLogs({ runId: next, afterSeq: null, limit: HISTORY_LIMIT });
       if (token !== generation) {
@@ -309,6 +313,11 @@ export const useLogsStore = defineStore("logs", () => {
     () => {
       const current = runId.value;
       if (current === null) {
+        return;
+      }
+      if (subscriptionId.value !== null && subscribedEpoch === connection.daemonEpoch) {
+        // Same daemon session (`events.dropped`): the subscription is still
+        // live and the dropped handler backfills; re-opening would leak it.
         return;
       }
       subscriptionId.value = null;

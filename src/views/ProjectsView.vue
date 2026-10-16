@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { writeClipboard } from "../utils/clipboard";
 import { computed, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
 
@@ -107,10 +108,9 @@ async function openDirectory(project: Project): Promise<void> {
 }
 
 async function copyPath(project: Project): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(project.rootPath);
+  if (await writeClipboard(project.rootPath)) {
     ui.notify("success", "路径已复制");
-  } catch {
+  } else {
     ui.notify("info", "无法访问剪贴板，请手动复制路径");
   }
 }

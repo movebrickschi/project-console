@@ -290,5 +290,30 @@ describe("hostMonitor process watches", () => {
     expect(closed).toEqual(["watch-1"]);
     expect(monitor.watches).toEqual([]);
   });
-});
 
+  it("retries a failed process inspect with the same pid and labels", async () => {
+    let down = true;
+    const host = installFakeHost({
+      "ssh.processInspect": (params: { pid: number }) => {
+        if (down) {
+          throw { code: -32000, message: "ssh exec timed out" };
+        }
+        return { details: sampleDetails(params.pid) };
+      },
+    });
+    const monitor = useHostMonitorStore();
+    expect(await monitor.inspectProcess(SESSION, 42, "Java", "app", "java", null)).toBe(false);
+    expect(monitor.processDetailsError?.message).toBe("ssh exec timed out");
+
+    down = false;
+    const retried = await monitor.retryProcessDetails(SESSION);
+    expect(monitor.processDetailsError?.message ?? null).toBeNull();
+    expect(retried).toBe(true);
+    await flushPromises();
+    expect(monitor.processDetails?.process.pid).toBe(42);
+    expect(monitor.processDetailsLabel).toBe("Java");
+    expect(monitor.processDetailsError).toBeNull();
+    const inspects = host.calls.filter((call) => call.method === "ssh.processInspect");
+    expect(inspects).toHaveLength(2);
+  });
+});

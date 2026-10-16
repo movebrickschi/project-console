@@ -66,6 +66,8 @@ export const useHostMonitorStore = defineStore("hostMonitor", () => {
   const processDetailsName = ref<string | null>(null);
   const processDetailsProgram = ref<string | null>(null);
   const processDetailsImage = ref<string | null>(null);
+  /** The container the detail pane is showing or failed to load. */
+  const containerDetailsId = ref<string | null>(null);
   const containerDetails = ref<HostContainerDetails | null>(null);
   const containerDetailsLoading = ref(false);
   const containerDetailsError = ref<DaemonError | null>(null);
@@ -302,6 +304,7 @@ export const useHostMonitorStore = defineStore("hostMonitor", () => {
 
   async function inspectContainer(sessionId: SshSessionId, containerId: string): Promise<boolean> {
     const seq = ++containerSeq;
+    containerDetailsId.value = containerId;
     clearLog();
     containerDetailsLoading.value = true;
     containerDetailsError.value = null;
@@ -326,6 +329,28 @@ export const useHostMonitorStore = defineStore("hostMonitor", () => {
         containerDetailsLoading.value = false;
       }
     }
+  }
+
+  /** Re-runs the process inspect that just failed (the pane's 重试). */
+  function retryProcessDetails(sessionId: SshSessionId): Promise<boolean> {
+    const pid = processDetailsPid.value;
+    if (pid === null) {
+      return Promise.resolve(false);
+    }
+    return inspectProcess(
+      sessionId,
+      pid,
+      processDetailsLabel.value ?? undefined,
+      processDetailsName.value,
+      processDetailsProgram.value,
+      processDetailsImage.value,
+    );
+  }
+
+  /** Re-runs the container inspect that just failed. */
+  function retryContainerDetails(sessionId: SshSessionId): Promise<boolean> {
+    const containerId = containerDetailsId.value;
+    return containerId === null ? Promise.resolve(false) : inspectContainer(sessionId, containerId);
   }
 
   async function restartContainer(sessionId: SshSessionId, containerId: string): Promise<boolean> {
@@ -515,6 +540,9 @@ export const useHostMonitorStore = defineStore("hostMonitor", () => {
     processDetailsName,
     processDetailsProgram,
     processDetailsImage,
+    containerDetailsId,
+    retryProcessDetails,
+    retryContainerDetails,
     inspectProcess,
     restartProcess,
     stopProcess,

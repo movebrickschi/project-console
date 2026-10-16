@@ -228,6 +228,21 @@ class Scanner {
     let out = "";
     while (!this.eof()) {
       const ch = this.peek();
+      // `${name}` is a variable inside the word, not the start of a block.
+      if (ch === "$" && this.src[this.i + 1] === "{") {
+        const close = this.src.indexOf("}", this.i + 2);
+        if (close > 0) {
+          while (this.i <= close) {
+            out += this.bump();
+          }
+          continue;
+        }
+      }
+      // nginx only starts a comment at the start of a token; `a#b` is one word.
+      if (ch === "#" && out !== "") {
+        out += this.bump();
+        continue;
+      }
       if (
         ch === " " ||
         ch === "\t" ||

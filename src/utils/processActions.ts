@@ -129,7 +129,8 @@ export function processCapabilities(
     canRestart: managed,
     canStop: managed,
     canReload,
-    canKill: process.kind !== "systemd" || process.pid !== 1,
+    // PID 1 is init whatever it is called; signalling it is never a process-level fix.
+    canKill: process.pid !== 1,
     isDangerous,
     familyHint: familyHint(process),
     restartHint: restartHint(process),

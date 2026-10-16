@@ -10,6 +10,7 @@ import type {
   UpdateSettingsParams,
 } from "../api/generated";
 import { useConnectionStore } from "../stores/connection";
+import { useSettingsStore } from "../stores/settings";
 import { useUiStore } from "../stores/ui";
 import {
   installFakeHost,
@@ -101,6 +102,27 @@ async function mountView() {
 }
 
 describe("SettingsView", () => {
+  it("keeps an unsaved edit when the settings change elsewhere", async () => {
+    setup();
+    const wrapper = await mountView();
+    const base = sampleSettings();
+    const stopInput = wrapper
+      .findAll("input")
+      .find((input) => (input.element as HTMLInputElement).value === String(base.defaultStopTimeoutMs));
+    expect(stopInput).toBeDefined();
+    await stopInput?.setValue("12300");
+
+    const store = useSettingsStore();
+    store.settings = { ...base, maxRunsPerCommand: base.maxRunsPerCommand + 7 };
+    await flushPromises();
+
+    expect((stopInput?.element as HTMLInputElement).value).toBe("12300");
+    const runsInput = wrapper
+      .findAll("input")
+      .find((input) => (input.element as HTMLInputElement).value === String(base.maxRunsPerCommand + 7));
+    expect(runsInput).toBeDefined();
+  });
+
   it("shows the daemon health panel with version, pid, paths and uptime", async () => {
     setup();
     const wrapper = await mountView();
@@ -197,7 +219,7 @@ describe("SettingsView", () => {
     await flushPromises();
 
     expect(wrapper.get("#setting-max-total-error").text()).toContain("总量上限需不小于单文件上限");
-    expect(wrapper.get("#setting-stop-timeout-error").text()).toContain("需在 100 到 600000");
+    expect(wrapper.get("#setting-stop-timeout-error").text()).toContain("需在 100 到 300000");
     expect(fixtures.saved).toHaveLength(0);
   });
 

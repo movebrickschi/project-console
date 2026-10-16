@@ -96,6 +96,7 @@ async function openConsole(): Promise<void> {
           <ShellTerminal
             :session="session"
             :active="workspace.isSelected(`shell:${session.id}`)"
+            @reconnect="reconnectConsole(session.id)"
           />
         </div>
       </template>

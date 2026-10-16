@@ -39,6 +39,12 @@ export const useConnectionStore = defineStore("connection", () => {
   const ui = useUiStore();
   const status = ref<ConnectionStatus>(initialStatus());
   const sessionEpoch = ref(0);
+  /**
+   * Increments only for a fresh daemon session. `sessionEpoch` also moves on
+   * `events.dropped`, where existing subscriptions are still alive: stores use
+   * this to tell the two apart so they do not stack duplicate subscriptions.
+   */
+  const daemonEpoch = ref(0);
   const subscriptionId = ref<SubscriptionId | null>(null);
   const health = ref<DaemonHealth | null>(null);
   const droppedEvents = ref(0);
@@ -92,12 +98,46 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
-  async function subscribeTopics(): Promise<void> {
+  let subscribeRetry: number | null = null;
+
+  /**
+   * Subscribes the global topics for the current daemon session. A failure
+   * used to leave projects/commands/runs without live updates until the next
+   * reconnect; it now retries with backoff while the same session lasts,
+   * reporting only the first failure.
+   */
+  async function subscribeTopics(attempt = 0): Promise<void> {
+    const session = status.value.sessionId;
     try {
       const result = await api.subscribe({ topics: [...GLOBAL_TOPICS], runIds: [] });
-      subscriptionId.value = result.subscriptionId;
+      if (status.value.state === "connected" && status.value.sessionId === session) {
+        subscriptionId.value = result.subscriptionId;
+      }
     } catch (error) {
-      ui.reportError(toDaemonError(error), "订阅守护进程事件失败");
+      if (attempt === 0) {
+        ui.reportError(toDaemonError(error), "订阅守护进程事件失败");
+      }
+      if (status.value.state !== "connected" || status.value.sessionId !== session) {
+        return;
+      }
+      const delay = Math.min(30_000, 1_000 * 2 ** attempt);
+      subscribeRetry = window.setTimeout(() => {
+        subscribeRetry = null;
+        if (
+          status.value.state === "connected" &&
+          status.value.sessionId === session &&
+          subscriptionId.value === null
+        ) {
+          void subscribeTopics(attempt + 1);
+        }
+      }, delay);
+    }
+  }
+
+  function cancelSubscribeRetry(): void {
+    if (subscribeRetry !== null) {
+      window.clearTimeout(subscribeRetry);
+      subscribeRetry = null;
     }
   }
 
@@ -106,11 +146,15 @@ export const useConnectionStore = defineStore("connection", () => {
     status.value = next;
     if (next.state !== "connected") {
       subscriptionId.value = null;
+      cancelSubscribeRetry();
       return;
     }
     const isNewSession =
       previous.state !== "connected" || previous.sessionId !== next.sessionId;
     if (isNewSession) {
+      daemonEpoch.value += 1;
+      cancelSubscribeRetry();
+      subscriptionId.value = null;
       void subscribeTopics();
       // Bumping the epoch makes every mounted store reload its snapshot.
       sessionEpoch.value += 1;
@@ -171,6 +215,7 @@ export const useConnectionStore = defineStore("connection", () => {
   return {
     status,
     sessionEpoch,
+    daemonEpoch,
     subscriptionId,
     health,
     droppedEvents,

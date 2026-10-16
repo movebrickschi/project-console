@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { writeClipboard } from "../utils/clipboard";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { isConflict, toDaemonError } from "../api/errors";
@@ -77,10 +78,9 @@ async function openLink(url: string): Promise<void> {
 }
 
 async function copyLink(url: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(url);
+  if (await writeClipboard(url)) {
     ui.notify("success", "地址已复制");
-  } catch {
+  } else {
     // Clipboard access can be denied; the address stays selectable on screen.
     ui.notify("error", "复制失败，请手动选中地址");
   }
@@ -240,6 +240,13 @@ async function load(): Promise<void> {
   await runs.loadForProject(props.project.id);
 }
 
+/** A failed read leaves the project unloaded; without this the panel would
+ * claim the project has no commands. */
+async function retryLoad(): Promise<void> {
+  await commands.load(props.project.id);
+  await runs.loadForProject(props.project.id);
+}
+
 const rowNodes = new Map<CommandId, HTMLElement>();
 const marked = ref<CommandId | null>(null);
 let markTimer = 0;
@@ -344,6 +351,13 @@ async function move(command: Command, offset: number): Promise<void> {
     </div>
 
     <LoadingState v-if="commands.isLoading(project.id)" />
+    <EmptyState
+      v-else-if="commands.byProject[project.id] === undefined && commands.error !== null"
+      title="命令加载失败"
+      :description="commands.error.message"
+    >
+      <button type="button" class="button" @click="retryLoad">重试</button>
+    </EmptyState>
     <EmptyState
       v-else-if="items.length === 0"
       title="还没有命令"

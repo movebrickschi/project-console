@@ -272,6 +272,8 @@ export class LogColorizeStream {
   private pending = "";
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly decoder = new TextDecoder("utf-8");
+  /** Bytes of a UTF-8 character split across chunks, held back undecoded. */
+  private carry: Uint8Array = new Uint8Array(0);
   private readonly delayMs: number;
 
   constructor(
@@ -285,19 +287,28 @@ export class LogColorizeStream {
     if (bytes.length === 0) {
       return;
     }
-    if (!this.options.enabled()) {
-      this.flushDecoder();
+    if (!this.options.enabled() || bytesLookInteractive(bytes)) {
+      // The held-back half of a character goes out with these bytes, so the
+      // terminal's own decoder sees it whole instead of two U+FFFDs.
       this.emitPendingRaw();
-      this.emit(bytes);
+      this.emit(this.takeCarry(bytes));
       return;
     }
-    if (bytesLookInteractive(bytes)) {
-      this.flushDecoder();
-      this.emitPendingRaw();
-      this.emit(bytes);
-      return;
+    const joined = this.takeCarry(bytes);
+    const cut = joined.length - incompleteUtf8Tail(joined);
+    this.carry = joined.slice(cut);
+    this.writeText(this.decoder.decode(joined.subarray(0, cut)));
+  }
+
+  private takeCarry(bytes: Uint8Array): Uint8Array {
+    if (this.carry.length === 0) {
+      return bytes;
     }
-    this.writeText(this.decoder.decode(bytes, { stream: true }));
+    const joined = new Uint8Array(this.carry.length + bytes.length);
+    joined.set(this.carry);
+    joined.set(bytes, this.carry.length);
+    this.carry = new Uint8Array(0);
+    return joined;
   }
 
   dispose(): void {
@@ -343,9 +354,9 @@ export class LogColorizeStream {
   }
 
   private flushDecoder(): void {
-    const tail = this.decoder.decode();
-    if (tail !== "") {
-      this.pending += tail;
+    if (this.carry.length > 0) {
+      this.pending += this.decoder.decode(this.carry);
+      this.carry = new Uint8Array(0);
     }
   }
 
@@ -372,6 +383,20 @@ export class LogColorizeStream {
       this.timer = null;
     }
   }
+}
+
+/** How many trailing bytes start a UTF-8 sequence the chunk does not finish. */
+function incompleteUtf8Tail(bytes: Uint8Array): number {
+  const limit = Math.min(3, bytes.length);
+  for (let back = 1; back <= limit; back += 1) {
+    const byte = bytes[bytes.length - back] ?? 0;
+    if ((byte & 0xc0) === 0x80) {
+      continue;
+    }
+    const need = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return need > back ? back : 0;
+  }
+  return 0;
 }
 
 function bytesLookInteractive(bytes: Uint8Array): boolean {

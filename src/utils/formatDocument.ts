@@ -91,7 +91,22 @@ function formatCss(source: string): string {
   let index = 0;
   let atLineStart = true;
   let needSpace = false;
+  let parenDepth = 0;
   const n = source.length;
+
+  /** True when the colon at `from` sits in a selector (`a:hover {`), not a declaration. */
+  const inSelector = (from: number): boolean => {
+    for (let cursor = from + 1; cursor < n; cursor += 1) {
+      const next = source[cursor];
+      if (next === "{") {
+        return true;
+      }
+      if (next === ";" || next === "}") {
+        return false;
+      }
+    }
+    return indent === 0;
+  };
 
   const pad = (): string => "    ".repeat(indent);
 
@@ -171,7 +186,9 @@ function formatCss(source: string): string {
     }
     if (ch === ":") {
       const double = source[index + 1] === ":";
-      write(double ? "::" : ": ", false);
+      // Spacing a pseudo-class or a url(http://…) would change what it means.
+      const raw = double || parenDepth > 0 || inSelector(index);
+      write(double ? "::" : raw ? ":" : ": ", false);
       index += double ? 2 : 1;
       continue;
     }
@@ -179,6 +196,11 @@ function formatCss(source: string): string {
       write(", ", false);
       index += 1;
       continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
     }
     write(ch, true);
     index += 1;

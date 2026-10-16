@@ -203,6 +203,22 @@ function removeAt(path: number[]): void {
   commit(next);
   if (isPrefix(path, selectedPath.value) || isSelected(path)) {
     selectedPath.value = path.slice(0, -1);
+  } else {
+    // An earlier sibling of the selection (or of one of its ancestors) went
+    // away: shift that index down, or the form would jump to the next block.
+    const depth = path.length - 1;
+    const removed = path[depth];
+    const current = selectedPath.value[depth];
+    if (
+      removed !== undefined &&
+      current !== undefined &&
+      current > removed &&
+      isPrefix(path.slice(0, -1), selectedPath.value)
+    ) {
+      const shifted = [...selectedPath.value];
+      shifted[depth] = current - 1;
+      selectedPath.value = shifted;
+    }
   }
   pendingDelete.value = null;
 }

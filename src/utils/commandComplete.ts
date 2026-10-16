@@ -511,7 +511,7 @@ export function buildSuggestions(input: {
       .sort((left, right) => right.score - left.score || left.entry.name.localeCompare(right.entry.name));
     const relative = input.pathRelative ?? !looksLikePath(last);
     for (const { entry } of ranked) {
-      const source = relative ? entry.name : entry.path;
+      const source = shellQuotePath(relative ? entry.name : entry.path);
       const nextToken = entry.isDir ? `${source.replace(/\/$/u, "")}/` : `${source} `;
       const insert =
         fileState === "replace" && last !== "" && tokens.at(-1) !== undefined
@@ -532,6 +532,23 @@ export function buildSuggestions(input: {
     return pathItems.slice(0, 14);
   }
   return [...historyItems, ...commandItems, ...flagItems, ...pathItems].slice(0, limit);
+}
+
+const SHELL_SAFE = /^[\w@%+=:,./~-]+$/u;
+
+/**
+ * Quotes a path for a POSIX shell when it has spaces or metacharacters, so
+ * accepting `my app.log` does not turn into two arguments. A leading `~/`
+ * stays outside the quotes so the shell still expands it.
+ */
+export function shellQuotePath(path: string): string {
+  if (path === "" || SHELL_SAFE.test(path)) {
+    return path;
+  }
+  const home = path.startsWith("~/") ? "~/" : "";
+  const rest = path.slice(home.length).replace(/\/$/u, "");
+  const trailing = path.endsWith("/") && rest !== "" ? "/" : "";
+  return `${home}'${rest.replaceAll("'", "'\\''")}'${trailing}`;
 }
 
 function pathPrefixOf(token: string): string {

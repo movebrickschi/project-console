@@ -370,6 +370,49 @@ describe("sftp store transfers", () => {
     store.clearFinishedTransfers();
     expect(store.transfers).toHaveLength(0);
   });
+
+  it("retries a failed download with the same endpoints and drops the old row", async () => {
+    const downloads: Array<{ sessionId: string; remotePath: string; localPath: string }> = [];
+    const fixtures = setup({
+      "sftp.download": (params: { sessionId: string; remotePath: string; localPath: string }) => {
+        downloads.push(params);
+        return {
+          transfer: sampleSftpTransfer({
+            id: "transfer-retry",
+            kind: "download",
+            remotePath: params.remotePath,
+            localPath: params.localPath,
+            state: "running",
+          }),
+        };
+      },
+    });
+    const connection = useConnectionStore();
+    await connection.initialize();
+    const store = useSftpStore();
+    await store.ensureLoaded();
+    fixtures.host.emitEvent(
+      transferEvent(
+        sampleSftpTransfer({
+          kind: "download",
+          remotePath: "/srv/a.log",
+          localPath: "C:\\tmp\\a.log",
+          state: "failed",
+          error: "connection reset",
+        }),
+      ),
+    );
+    await flushPromises();
+    const failedId = store.transfers[0]?.id;
+    expect(failedId).toBeDefined();
+
+    await store.retryTransfer(failedId!);
+
+    expect(downloads).toEqual([
+      { sessionId: SESSION_ID, remotePath: "/srv/a.log", localPath: "C:\\tmp\\a.log" },
+    ]);
+    expect(store.transfers.map((item) => item.id)).toEqual(["transfer-retry"]);
+  });
 });
 
 describe("sftp store mutations", () => {

@@ -53,7 +53,7 @@ describe("serializeIni", () => {
       return;
     }
     expect(serializeIni(parsed.document, "env")).toBe('PORT=80\nNOTE="hello world"\n');
-    expect(serializeIni(parsed.document, "ini")).toBe('PORT = 80\nNOTE = "hello world"\n');
+    expect(serializeIni(parsed.document, "ini")).toBe("PORT = 80\nNOTE = hello world\n");
   });
 });
 
@@ -76,5 +76,27 @@ describe("iniStyleOf", () => {
     expect(iniStyleOf(".env")).toBe("env");
     expect(iniStyleOf(".env.production")).toBe("env");
     expect(iniStyleOf("app.ini")).toBe("ini");
+  });
+});
+
+describe("ini quoting round-trip", () => {
+  it("keeps single-quoted .env values literal", () => {
+    const parsed = parseIni("A='C:\\\\x'\n");
+    if (!parsed.ok) throw new Error("parse");
+    expect(serializeIni(parsed.document, "env")).toBe("A='C:\\\\x'\n");
+  });
+
+  it("does not add quotes to plain ini values with spaces or =", () => {
+    const parsed = parseIni("[Unit]\nDescription = My service\nurl = http://a?b=c\n");
+    if (!parsed.ok) throw new Error("parse");
+    expect(serializeIni(parsed.document, "ini")).toBe(
+      "[Unit]\nDescription = My service\nurl = http://a?b=c\n",
+    );
+  });
+
+  it("writes double-quoted values back double-quoted", () => {
+    const parsed = parseIni('name = "a b"\n');
+    if (!parsed.ok) throw new Error("parse");
+    expect(serializeIni(parsed.document, "ini")).toBe('name = "a b"\n');
   });
 });

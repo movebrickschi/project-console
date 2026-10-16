@@ -455,7 +455,11 @@ watch(disks, (items) => {
               v-for="item in disks"
               :key="item.path"
               :class="{ 'mount--on': item.path === disk?.path }"
+              tabindex="0"
+              :aria-selected="item.path === disk?.path"
               @click="selectedDisk = item.path"
+              @keydown.enter.prevent="selectedDisk = item.path"
+              @keydown.space.prevent="selectedDisk = item.path"
             >
               <td>{{ item.path }}</td>
               <td class="mono">{{ formatCompactBytes(item.totalBytes) }}</td>

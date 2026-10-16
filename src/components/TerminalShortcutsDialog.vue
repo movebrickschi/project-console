@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { useDialogFocus } from "../composables/dialogFocus";
 
 import { useTerminalCompleteStore } from "../stores/terminalComplete";
 import { useTerminalShortcutsStore } from "../stores/terminalShortcuts";
@@ -21,12 +22,17 @@ function onKeydown(event: KeyboardEvent): void {
 
 onMounted(() => document.addEventListener("keydown", onKeydown, true));
 onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown, true));
+
+const focusRoot = ref<HTMLElement | null>(null);
+// Move focus in on open, keep Tab inside, and hand focus back on close, so
+// keys stop reaching the terminal underneath.
+useDialogFocus({ isOpen: () => props.open, root: focusRoot });
 </script>
 
 <template>
   <Transition name="dialog">
     <div v-if="open" class="overlay" @click.self="emit('close')">
-      <div class="dialog card" role="dialog" aria-modal="true" aria-labelledby="terminal-shortcuts-title">
+      <div ref="focusRoot" class="dialog card" role="dialog" aria-modal="true" aria-labelledby="terminal-shortcuts-title">
         <h2 id="terminal-shortcuts-title">终端快捷键</h2>
         <p class="muted dialog-lead">
           默认按 PuTTY / Xshell 习惯：选中即复制，右击粘贴，Ctrl+C 向远端发送中断。

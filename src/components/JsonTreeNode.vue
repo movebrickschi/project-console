@@ -53,9 +53,15 @@ function onString(event: Event): void {
 }
 
 function onNumber(event: Event): void {
-  const text = (event.target as HTMLInputElement).value.trim();
+  const input = event.target as HTMLInputElement;
+  const text = input.value.trim();
   const parsed = Number(text);
-  emit("set", childPath.value, Number.isFinite(parsed) ? parsed : 0);
+  // A typo used to save as 0; keep the old number and put it back in the box.
+  if (text === "" || !Number.isFinite(parsed)) {
+    input.value = String(props.value);
+    return;
+  }
+  emit("set", childPath.value, parsed);
 }
 
 function onBoolean(next: string): void {

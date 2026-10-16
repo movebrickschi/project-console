@@ -170,6 +170,8 @@ export function useTerminalZmodem(options: TerminalZmodemOptions): TerminalZmode
       options.notify("info", "当前环境无法收发 ZMODEM 文件");
       return;
     }
+    // A previous transfer's cancel must not swallow this session's handshake.
+    cancelled = false;
     const next = detection.confirm();
     session = next;
     next.on("session_end", () => {
@@ -283,7 +285,15 @@ export function useTerminalZmodem(options: TerminalZmodemOptions): TerminalZmode
     begin("receive", "选择保存位置…");
     let saveDirectory: string | null = null;
     current.on("offer", (offer) => {
-      void acceptOffer(offer);
+      // The offer handler runs outside onDetect's try, so a failed create or
+      // write must end the session here instead of becoming an unhandled
+      // rejection that leaves the transfer bar stuck.
+      acceptOffer(offer).catch((error: unknown) => {
+        if (!cancelled) {
+          options.notify("error", error instanceof Error ? error.message : "ZMODEM 传输失败");
+        }
+        abortSession();
+      });
     });
 
     async function acceptOffer(offer: ZmodemOffer): Promise<void> {
@@ -332,6 +342,8 @@ export function useTerminalZmodem(options: TerminalZmodemOptions): TerminalZmode
       });
       let writeChain = Promise.resolve();
       let writeFailed: unknown = null;
+      // A peer that omits the size (or lies about it) is still held to the cap.
+      let receivedBytes = 0;
       try {
         await offer.accept({
           on_input: (payload) => {
@@ -339,6 +351,12 @@ export function useTerminalZmodem(options: TerminalZmodemOptions): TerminalZmode
               return;
             }
             const bytes = asBytes(payload);
+            receivedBytes += bytes.length;
+            if (receivedBytes > LOCAL_FILE_MAX_BYTES) {
+              writeFailed = new Error(`「${savedName}」超过 512 MiB，已停止接收`);
+              cancelled = true;
+              return;
+            }
             writeChain = writeChain
               .then(() => {
                 if (cancelled) {

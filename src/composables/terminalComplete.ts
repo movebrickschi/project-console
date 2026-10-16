@@ -63,6 +63,8 @@ export function useTerminalComplete(options: {
   let pathTimer: number | null = null;
   let historyTimer: number | null = null;
   let pathQuery = "";
+  /** Bumped per history load so a slow reply for the previous host is dropped. */
+  let historySeq = 0;
   let wrapEl: HTMLElement | null = null;
   let hostEl: HTMLElement | null = null;
   let terminal: CompleteTerminal | null = null;
@@ -124,6 +126,8 @@ export function useTerminalComplete(options: {
   );
 
   async function loadHistory(): Promise<void> {
+    historySeq += 1;
+    const seq = historySeq;
     try {
       const result = await api.listTerminalHistory({
         hostId: options.session().hostId,
@@ -131,9 +135,13 @@ export function useTerminalComplete(options: {
         query: null,
         limit: 400,
       });
-      history.value = result.items;
+      if (seq === historySeq) {
+        history.value = result.items;
+      }
     } catch {
-      history.value = [];
+      if (seq === historySeq) {
+        history.value = [];
+      }
     }
   }
 
@@ -187,6 +195,9 @@ export function useTerminalComplete(options: {
   ): Promise<void> {
     const session = options.session();
     if (session.state !== "connected") {
+      // Without this the previous directory's entries kept being suggested.
+      pathQuery = "";
+      paths.value = [];
       return;
     }
     pathQuery = query;

@@ -45,11 +45,19 @@ export const useNotifyChannelsStore = defineStore("notifyChannels", () => {
     }
   }
 
+  let loadFlight: Promise<void> | null = null;
+
+  /** A second caller waits for the load in flight instead of returning early to an empty list. */
   async function ensureLoaded(): Promise<void> {
-    if (loaded.value || loading.value) {
+    if (loaded.value) {
       return;
     }
-    await refresh();
+    if (loadFlight === null) {
+      loadFlight = refresh().finally(() => {
+        loadFlight = null;
+      });
+    }
+    await loadFlight;
   }
 
   async function create(params: CreateNotifyChannelParams): Promise<NotifyChannel> {

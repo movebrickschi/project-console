@@ -73,6 +73,18 @@ describe("formatDocument", () => {
     }
   });
 
+  it("keeps css pseudo-classes and urls intact", () => {
+    const result = formatDocument(
+      "a:hover,li::before{background:url(http://x/y.png);color:red}",
+      "css",
+    );
+    expect(result.ok).toBe(true);
+    const text = result.ok ? result.text : "";
+    expect(text).toContain("a:hover, li::before {");
+    expect(text).toContain("background: url(http://x/y.png);");
+    expect(text).toContain("color: red;");
+  });
+
   it("pretty-prints css and sql", () => {
     const css = formatDocument("body{margin:0 auto;color:#333}div{display:flex}", "css");
     expect(css).toEqual({

@@ -100,6 +100,15 @@ function progressText(transfer: SftpTransfer): string {
           >
             取消
           </button>
+          <button
+            v-else-if="transfer.state === 'failed' || transfer.state === 'cancelled'"
+            type="button"
+            class="button transfer-cancel"
+            :aria-label="`重试传输「${transfer.fileName}」`"
+            @click="sftp.retryTransfer(transfer.id)"
+          >
+            重试
+          </button>
         </p>
         <p v-if="transfer.error !== null" class="transfer-error">{{ transfer.error }}</p>
       </li>

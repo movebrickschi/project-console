@@ -15,6 +15,7 @@ import { useCommandsStore } from "../stores/commands";
 import { useProjectsStore } from "../stores/projects";
 import { isActiveRun, useRunsStore } from "../stores/runs";
 import { useUiStore } from "../stores/ui";
+import { writeClipboard } from "../utils/clipboard";
 
 const props = defineProps<{ projectId: string; focusCommandId?: string | null }>();
 
@@ -90,10 +91,9 @@ async function copyPath(): Promise<void> {
   if (target === null) {
     return;
   }
-  try {
-    await navigator.clipboard.writeText(target.rootPath);
+  if (await writeClipboard(target.rootPath)) {
     ui.notify("success", "路径已复制");
-  } catch {
+  } else {
     ui.notify("info", "无法访问剪贴板，请手动复制路径");
   }
 }

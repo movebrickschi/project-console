@@ -113,7 +113,11 @@ describe("SessionLauncher", () => {
     const fixtures = setup([sampleHost()]);
     const { wrapper, router } = await mountLauncher("ssh");
 
-    await wrapper.get(".host-secondary").trigger("click");
+    const secondary = wrapper.get(".host-secondary");
+    // A real sibling button, so keyboard users can reach it.
+    expect(secondary.element.tagName).toBe("BUTTON");
+    expect(secondary.element.closest(".host-row")).toBeNull();
+    await secondary.trigger("click");
     await flushPromises();
 
     expect(fixtures.openedSftp).toEqual([{ hostId: "host-1" }]);

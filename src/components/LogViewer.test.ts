@@ -372,7 +372,11 @@ describe("LogViewer", () => {
     const connection = useConnectionStore();
     fixtures.subscribed.length = 0;
 
-    connection.$patch({ sessionEpoch: connection.sessionEpoch + 1 });
+    // A reconnect is a fresh daemon session: both epochs move.
+    connection.$patch({
+      sessionEpoch: connection.sessionEpoch + 1,
+      daemonEpoch: connection.daemonEpoch + 1,
+    });
     await flushPromises();
     await settle();
 

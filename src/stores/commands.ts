@@ -63,11 +63,25 @@ export const useCommandsStore = defineStore("commands", () => {
     }
   }
 
+  const loadFlights = new Map<ProjectId, Promise<void>>();
+
+  /**
+   * Loads a project's commands once. A caller arriving mid-load waits for it
+   * instead of returning early with an empty list (the Runs view walks every
+   * project and used to miss commands another view was already loading).
+   */
   async function ensureLoaded(projectId: ProjectId): Promise<void> {
-    if (byProject.value[projectId] !== undefined || isLoading(projectId)) {
+    if (byProject.value[projectId] !== undefined) {
       return;
     }
-    await load(projectId);
+    let flight = loadFlights.get(projectId);
+    if (flight === undefined) {
+      flight = load(projectId).finally(() => {
+        loadFlights.delete(projectId);
+      });
+      loadFlights.set(projectId, flight);
+    }
+    await flight;
   }
 
   function upsert(command: Command): void {

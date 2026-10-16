@@ -134,6 +134,20 @@ describe("paintLogText", () => {
 });
 
 describe("LogColorizeStream", () => {
+  it("keeps a character split across chunks whole", () => {
+    const chunks: Array<string | Uint8Array> = [];
+    const stream = new LogColorizeStream((data) => {
+      chunks.push(data);
+    }, { enabled: () => true });
+    const bytes = encoded("ok 中");
+    stream.writeBytes(bytes.subarray(0, bytes.length - 1));
+    stream.writeBytes(Uint8Array.of(bytes[bytes.length - 1] ?? 0, 0x1b, 0x5b, 0x6d));
+    const raw = chunks.at(-1);
+    expect(raw).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(raw as Uint8Array)).toBe("中\u001b[m");
+    expect(chunks.slice(0, -1).join("")).toBe("ok ");
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });

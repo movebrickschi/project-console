@@ -66,6 +66,17 @@ function add(): void {
 }
 
 function removeAt(index: number): void {
+  // Reveal state is keyed by row position: shift it with the rows, or removing
+  // one row would unmask the secret that slides into its place.
+  const shifted = new Set<number>();
+  for (const position of revealed.value) {
+    if (position < index) {
+      shifted.add(position);
+    } else if (position > index) {
+      shifted.add(position - 1);
+    }
+  }
+  revealed.value = shifted;
   emit(
     "update:modelValue",
     props.modelValue.filter((_, position) => position !== index),

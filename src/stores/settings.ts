@@ -67,11 +67,22 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
+  let loadFlight: Promise<void> | null = null;
+
+  /**
+   * Loads once. A caller arriving while a load is in flight waits for it
+   * instead of returning early and reading `settings` while it is still null.
+   */
   async function ensureLoaded(): Promise<void> {
-    if (loaded.value || loading.value) {
+    if (loaded.value) {
       return;
     }
-    await refresh();
+    if (loadFlight === null) {
+      loadFlight = refresh().finally(() => {
+        loadFlight = null;
+      });
+    }
+    await loadFlight;
   }
 
   /** Persists settings through the daemon and applies display effects locally. */

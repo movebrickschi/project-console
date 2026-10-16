@@ -18,13 +18,16 @@ import { useProjectsStore } from "../stores/projects";
 import { useRunsStore } from "../stores/runs";
 import { useSettingsStore } from "../stores/settings";
 import { useUiStore } from "../stores/ui";
+import { writeClipboard } from "../utils/clipboard";
 import { buildDiagnostics, formatDiagnostics } from "../utils/diagnostics";
 import { formatBytes, formatDuration, formatTimestamp } from "../utils/format";
 import { channelInUseMessage, maskWebhook } from "../utils/notifyChannel";
 
 const MIB = 1_024 * 1_024;
 const MIN_STOP_TIMEOUT_MS = 100;
-const MAX_STOP_TIMEOUT_MS = 600_000;
+// Same ceiling as a command's own stop timeout: a larger default would make
+// every new command form start out invalid.
+const MAX_STOP_TIMEOUT_MS = 300_000;
 const MAX_FILES_PER_COMMAND = 4_096;
 const MAX_RUNS_PER_COMMAND = 10_000;
 
@@ -66,16 +69,69 @@ const THEMES: { value: ThemePreference; label: string }[] = [
   { value: "dark", label: "深色" },
 ];
 
+interface SettingsForm {
+  theme: ThemePreference;
+  defaultStopTimeoutMs: number;
+  launchDaemonAtLogin: boolean;
+  maxFileMib: number;
+  maxTotalMib: number;
+  maxFilesPerCommand: number;
+  maxRunsPerCommand: number;
+  terminalBackgroundPath: string | null;
+  terminalBackgroundOpacity: number;
+}
+
+const formRefs = {
+  theme,
+  defaultStopTimeoutMs,
+  launchDaemonAtLogin,
+  maxFileMib,
+  maxTotalMib,
+  maxFilesPerCommand,
+  maxRunsPerCommand,
+  terminalBackgroundPath,
+  terminalBackgroundOpacity,
+};
+
+function formOf(next: Settings): SettingsForm {
+  return {
+    theme: next.theme,
+    defaultStopTimeoutMs: next.defaultStopTimeoutMs,
+    launchDaemonAtLogin: next.launchDaemonAtLogin,
+    maxFileMib: Math.max(1, Math.round(next.logRetention.maxFileBytes / MIB)),
+    maxTotalMib: Math.max(1, Math.round(next.logRetention.maxTotalBytes / MIB)),
+    maxFilesPerCommand: next.logRetention.maxFilesPerCommand,
+    maxRunsPerCommand: next.maxRunsPerCommand,
+    terminalBackgroundPath: next.terminalBackgroundPath,
+    terminalBackgroundOpacity: next.terminalBackgroundOpacity,
+  };
+}
+
+/** The settings the form was last filled from; a field differing from it is an unsaved edit. */
+let baseline: SettingsForm | null = null;
+
+/**
+ * Fills the form from the daemon's settings. A settings-changed event (another
+ * window, the tray, a save elsewhere) only updates fields the operator has not
+ * touched, so typing here is never thrown away by an unrelated change.
+ */
 function apply(next: Settings): void {
-  theme.value = next.theme;
-  defaultStopTimeoutMs.value = next.defaultStopTimeoutMs;
-  launchDaemonAtLogin.value = next.launchDaemonAtLogin;
-  maxFileMib.value = Math.max(1, Math.round(next.logRetention.maxFileBytes / MIB));
-  maxTotalMib.value = Math.max(1, Math.round(next.logRetention.maxTotalBytes / MIB));
-  maxFilesPerCommand.value = next.logRetention.maxFilesPerCommand;
-  maxRunsPerCommand.value = next.maxRunsPerCommand;
-  terminalBackgroundPath.value = next.terminalBackgroundPath;
-  terminalBackgroundOpacity.value = next.terminalBackgroundOpacity;
+  const incoming = formOf(next);
+  const previous = baseline;
+  let kept = 0;
+  for (const key of Object.keys(formRefs) as (keyof SettingsForm)[]) {
+    const field = formRefs[key] as { value: SettingsForm[typeof key] };
+    const edited = previous !== null && field.value !== previous[key];
+    if (edited && field.value !== incoming[key]) {
+      kept += 1;
+      continue;
+    }
+    field.value = incoming[key];
+  }
+  baseline = incoming;
+  if (kept > 0) {
+    ui.notify("info", "设置已在别处更新", `保留了你在这里尚未保存的 ${kept} 项修改`);
+  }
 }
 
 const errors = computed(() => {
@@ -254,11 +310,11 @@ async function copyDiagnostics(): Promise<void> {
   if (payload === null) {
     return;
   }
-  try {
-    await navigator.clipboard.writeText(payload);
+  // Falls back to execCommand when the async clipboard API is refused.
+  if (await writeClipboard(payload)) {
     copyState.value = "copied";
     ui.notify("success", "诊断信息已复制到剪贴板");
-  } catch {
+  } else {
     copyState.value = "failed";
     ui.notify("info", "无法访问剪贴板，请手动选择文本复制");
   }

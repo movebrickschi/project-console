@@ -18,3 +18,13 @@ describe("tokenizeCommand", () => {
     expect(replaceToken(command, tokens[2]!, "/var")).toBe("ls -la /var");
   });
 });
+
+describe("tokenizeCommand mid-token quotes", () => {
+  it("keeps a quoted value after = in one field", () => {
+    expect(tokenizeCommand('run --name="a b" x').map((token) => token.text)).toEqual([
+      "run",
+      '--name="a b"',
+      "x",
+    ]);
+  });
+});

@@ -7,8 +7,10 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import "../styles/xterm-palette.css";
 
+import { toDaemonError } from "../api/errors";
 import type { ShellSessionInfo } from "../api/generated";
 import { terminalSearchDecorations, useTerminalFind } from "../composables/terminalFind";
+import { createRepaintNudge } from "../composables/terminalRepaint";
 import { useTerminalZmodem } from "../composables/terminalZmodem";
 import { readCssVar, useXtermPalette } from "../composables/xtermPalette";
 import { hasVisibleTerminalOutput } from "../utils/ansi";
@@ -22,11 +24,15 @@ import { useTerminalShortcutsStore } from "../stores/terminalShortcuts";
 import { useUiStore } from "../stores/ui";
 import LoadingState from "./LoadingState.vue";
 import TerminalFindBar from "./TerminalFindBar.vue";
+import TerminalSyncNotice from "./TerminalSyncNotice.vue";
 import TerminalZmodemBar from "./TerminalZmodemBar.vue";
 
 const RESIZE_DEBOUNCE_MS = 150;
+/** After this long without visible output the startup overlay gives way. */
+const STARTUP_OVERLAY_TIMEOUT_MS = 10_000;
 
 const props = defineProps<{ session: ShellSessionInfo; active: boolean }>();
+const emit = defineEmits<{ reconnect: [] }>();
 
 const shellSessions = useShellSessionsStore();
 const palettes = useTerminalPaletteStore();
@@ -35,7 +41,52 @@ const ui = useUiStore();
 
 const wrap = ref<HTMLElement | null>(null);
 const container = ref<HTMLElement | null>(null);
-const starting = ref(props.session.state !== "failed" && props.session.state !== "closed");
+/**
+ * Whether the console is genuinely still launching.
+ *
+ * Switching back to the local page remounts every terminal. A session that has
+ * already produced output must not show the startup overlay again: it used to
+ * wait for "visible" bytes that, for an idle or full-screen program, might
+ * never come, leaving the pane stuck on the spinner.
+ */
+function isLaunching(session: ShellSessionInfo): boolean {
+  return (
+    session.state === "connecting" || (session.state === "connected" && session.lastSeq === 0)
+  );
+}
+
+const starting = ref(isLaunching(props.session));
+/** Still "connecting" after the overlay timed out: offer a reconnect. */
+const stalled = ref(false);
+/** Replaying the daemon scrollback failed: offer a retry. */
+const syncError = ref<string | null>(null);
+const retrying = ref(false);
+let startupTimer: number | null = null;
+
+function clearStartupTimer(): void {
+  if (startupTimer !== null) {
+    window.clearTimeout(startupTimer);
+    startupTimer = null;
+  }
+}
+
+function stopStarting(): void {
+  starting.value = false;
+  clearStartupTimer();
+}
+
+async function retrySync(): Promise<void> {
+  if (retrying.value) {
+    return;
+  }
+  retrying.value = true;
+  syncError.value = null;
+  try {
+    await shellSessions.attach(props.session.id);
+  } finally {
+    retrying.value = false;
+  }
+}
 
 let terminal: Terminal | null = null;
 let fit: FitAddon | null = null;
@@ -45,6 +96,34 @@ let disposeFind: (() => void) | null = null;
 let colorizer: LogColorizeStream | null = null;
 let observer: ResizeObserver | null = null;
 let resizeTimer: number | null = null;
+
+const repaint = createRepaintNudge({
+  ready: () => {
+    const host = container.value;
+    return (
+      props.active &&
+      terminal !== null &&
+      host !== null &&
+      host.clientWidth >= 16 &&
+      host.clientHeight >= 16
+    );
+  },
+  size: () => (terminal === null ? null : { cols: terminal.cols, rows: terminal.rows }),
+  resize: (cols, rows) => shellSessions.resize(props.session.id, cols, rows),
+});
+/** Only the first replay after mounting starts from an empty screen. */
+let awaitingFirstReplay = true;
+
+function onFirstReplay(delivered: number): void {
+  if (!awaitingFirstReplay) {
+    return;
+  }
+  awaitingFirstReplay = false;
+  if (delivered > 0 && props.session.state === "connected") {
+    repaint.arm();
+    void repaint.run();
+  }
+}
 
 const { paletteStyle, paint, resolvedPalette } = useXtermPalette({
   scope: "local",
@@ -128,12 +207,36 @@ onMounted(() => {
     },
     { enabled: () => palettes.settingsOf("local").colorizeLogs !== false },
   );
-  disposeSink = shellSessions.registerSink(props.session.id, (bytes, source) => {
-    if (starting.value && hasVisibleTerminalOutput(bytes)) {
+  disposeSink = shellSessions.registerSink(
+    props.session.id,
+    (bytes, source) => {
+      if (starting.value && hasVisibleTerminalOutput(bytes)) {
+        stopStarting();
+        stalled.value = false;
+      }
+      zmodem.consume(bytes, source);
+    },
+    {
+      onReplayed: (delivered) => {
+        syncError.value = null;
+        onFirstReplay(delivered);
+      },
+      onFailed: (caught) => {
+        syncError.value = toDaemonError(caught).message;
+        stopStarting();
+      },
+    },
+  );
+  if (starting.value) {
+    startupTimer = window.setTimeout(() => {
+      startupTimer = null;
+      if (!starting.value) {
+        return;
+      }
       starting.value = false;
-    }
-    zmodem.consume(bytes, source);
-  });
+      stalled.value = props.session.state === "connecting";
+    }, STARTUP_OVERLAY_TIMEOUT_MS);
+  }
   terminal.onData((data) => {
     if (!zmodem.handleInput(data)) {
       return;
@@ -151,7 +254,13 @@ watch(
   () => props.active,
   (active) => {
     if (active) {
+      // Hidden (display: none) panes keep writing into the buffer; repaint and
+      // refit now that the pane has a size again.
       syncSize();
+      if (terminal !== null) {
+        terminal.refresh(0, terminal.rows - 1);
+      }
+      void repaint.run();
       terminal?.focus();
     }
   },
@@ -161,12 +270,16 @@ watch(
   () => props.session.state,
   (state) => {
     if (state === "failed" || state === "closed") {
-      starting.value = false;
+      stopStarting();
+      stalled.value = false;
+    } else if (state === "connected") {
+      stalled.value = false;
     }
   },
 );
 
 onBeforeUnmount(() => {
+  clearStartupTimer();
   if (resizeTimer !== null) {
     window.clearTimeout(resizeTimer);
   }
@@ -190,6 +303,20 @@ onBeforeUnmount(() => {
         <LoadingState :label="`正在启动 ${session.title}…`" />
       </div>
     </Transition>
+    <TerminalSyncNotice
+      v-if="syncError !== null"
+      :message="`终端输出同步失败：${syncError}`"
+      :action-label="retrying ? '重试中…' : '重试'"
+      :busy="retrying"
+      @action="retrySync"
+    />
+    <TerminalSyncNotice
+      v-else-if="stalled"
+      tone="muted"
+      :message="`${session.title} 启动超时，仍未响应。`"
+      action-label="连接"
+      @action="emit('reconnect')"
+    />
     <TerminalZmodemBar
       v-if="zmodemProgress !== null"
       :progress="zmodemProgress"

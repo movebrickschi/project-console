@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { hasOpenPopup, useDialogFocus } from "../composables/dialogFocus";
 
 import { pickDirectory, pickExecutable } from "../api/dialog";
 import { toDaemonError, type DaemonError } from "../api/errors";
@@ -297,7 +298,9 @@ function reset(): void {
   executionMode.value = command?.executionMode ?? "direct";
   autostart.value = command?.autostart ?? false;
   restartPolicy.value = command?.restartPolicy ?? "never";
-  stopTimeoutMs.value = command?.stopTimeoutMs ?? props.defaultStopTimeoutMs;
+  stopTimeoutMs.value =
+    command?.stopTimeoutMs ??
+    Math.min(Math.max(props.defaultStopTimeoutMs, MIN_STOP_TIMEOUT_MS), MAX_STOP_TIMEOUT_MS);
   submitting.value = false;
   touched.value = false;
   failure.value = null;
@@ -349,6 +352,10 @@ function onKeydown(event: KeyboardEvent): void {
     return;
   }
   if (event.key === "Escape") {
+    // An open SelectMenu takes this Esc; the dialog closes on the next one.
+    if (hasOpenPopup(dialogRoot.value)) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (!submitting.value) {
@@ -431,6 +438,10 @@ async function submit(): Promise<void> {
     submitting.value = false;
   }
 }
+
+// This dialog focuses its own field and traps Tab; also hand focus back to
+// the control that opened it.
+useDialogFocus({ isOpen: () => props.open, root: dialogRoot, trap: false, initialFocus: false });
 </script>
 
 <template>

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 
 import type { Command, CommandId, Run } from "../api/generated";
 import EmptyState from "../components/EmptyState.vue";
+import ErrorNotice from "../components/ErrorNotice.vue";
 import LogViewer from "../components/LogViewer.vue";
 import RunStateBadge from "../components/RunStateBadge.vue";
 import SelectMenu from "../components/SelectMenu.vue";
@@ -27,6 +28,11 @@ const runs = useRunsStore();
 const selectedCommandId = ref<CommandId | null>(null);
 const selectedRunId = ref<string | null>(null);
 const loading = ref(false);
+/**
+ * Why the page could not load. Without it a daemon that refused the lists
+ * looked exactly like a machine with no commands, with no way to retry.
+ */
+const loadError = computed(() => projects.error ?? commands.error ?? runs.error);
 
 interface CommandOption {
   command: Command;
@@ -239,6 +245,13 @@ watch(
   { deep: false },
 );
 
+async function reload(): Promise<void> {
+  if (projects.error !== null) {
+    await projects.refresh();
+  }
+  await load();
+}
+
 onMounted(() => void load());
 </script>
 
@@ -251,13 +264,15 @@ onMounted(() => void load());
       </div>
     </header>
 
+    <ErrorNotice v-if="!loading && loadError !== null" :error="loadError" @retry="reload" />
+
     <EmptyState
-      v-if="!loading && options.length === 0"
+      v-if="!loading && options.length === 0 && loadError === null"
       title="还没有可观察的命令"
       description="先在项目详情中添加命令并启动，日志会显示在这里。"
     />
 
-    <div v-else class="layout">
+    <div v-else-if="loadError === null || options.length > 0" class="layout">
       <aside class="card sidebar">
         <div class="panel-title">
           <h2>命令</h2>

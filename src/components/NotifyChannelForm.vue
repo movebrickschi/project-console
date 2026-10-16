@@ -49,11 +49,29 @@ const localErrors = computed(() => {
   const url = webhookUrl.value.trim();
   if (url === "") {
     found["webhookUrl"] = "填写钉钉机器人的 Webhook 地址";
-  } else if (!url.startsWith("https://") || !url.includes("dingtalk.com")) {
+  } else if (!isDingtalkWebhook(url)) {
     found["webhookUrl"] = "需要是 https 的钉钉机器人地址";
   }
   return found;
 });
+
+/** Mirrors the daemon check: a substring test passed hosts like evil.com/?dingtalk.com. */
+function isDingtalkWebhook(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  return (
+    parsed.protocol === "https:" &&
+    parsed.username === "" &&
+    parsed.password === "" &&
+    (host === "dingtalk.com" || host.endsWith(".dingtalk.com")) &&
+    parsed.pathname.startsWith("/robot/send")
+  );
+}
 
 const isValid = computed(() => Object.keys(localErrors.value).length === 0);
 

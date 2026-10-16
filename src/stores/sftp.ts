@@ -148,6 +148,8 @@ export const useSftpStore = defineStore("sftp", () => {
   let saveInFlight: Promise<boolean> | null = null;
   /** Single-flight for `events.subscribe` so concurrent opens share one RPC. */
   let subscribeFlight: Promise<void> | null = null;
+  /** `connection.daemonEpoch` the current subscription was made under. */
+  let subscribedEpoch = -1;
   /** Per-session directory list generation; stale responses are ignored. */
   const loadGenerations = new Map<SftpSessionId, number>();
   /** Per-path generation for tree lazy-loads (independent of list loads). */
@@ -224,8 +226,10 @@ export const useSftpStore = defineStore("sftp", () => {
       return;
     }
     subscribeFlight = (async () => {
+      const epoch = connection.daemonEpoch;
       const result = await api.subscribe({ topics: ["sftp"], runIds: [] });
       subscriptionId.value = result.subscriptionId;
+      subscribedEpoch = epoch;
     })();
     try {
       await subscribeFlight;
@@ -244,12 +248,12 @@ export const useSftpStore = defineStore("sftp", () => {
       error.value = null;
       if (
         activeSessionId.value !== null &&
-        !result.items.some((session) => session.id === activeSessionId.value)
+        !sessions.value.some((session) => session.id === activeSessionId.value)
       ) {
-        activeSessionId.value = result.items.at(-1)?.id ?? null;
+        activeSessionId.value = sessions.value.at(-1)?.id ?? null;
       }
-      if (activeSessionId.value === null && result.items.length > 0) {
-        activeSessionId.value = result.items.at(-1)?.id ?? null;
+      if (activeSessionId.value === null && sessions.value.length > 0) {
+        activeSessionId.value = sessions.value.at(-1)?.id ?? null;
       }
       // 恢复的已连接会话还没有目录内容时，补一次 home 加载。
       for (const session of result.items) {
@@ -553,6 +557,13 @@ export const useSftpStore = defineStore("sftp", () => {
       pendingInitialPaths.delete(sessionId);
       browse.treeChildren.set(result.path, result.entries);
       expandAncestors(sessionId, result.path);
+      if (result.omitted) {
+        ui.notify(
+          "info",
+          `目录项过多，只列出前 ${result.entries.length} 项`,
+          `「${result.path}」另有 ${result.omitted} 项未显示，可在终端中用 ls 查看。`,
+        );
+      }
     } catch (caught) {
       if (loadGenerations.get(sessionId) !== generation) {
         return;
@@ -941,6 +952,33 @@ export const useSftpStore = defineStore("sftp", () => {
     }
   }
 
+  /**
+   * Starts a failed or cancelled transfer again with the same endpoints. The
+   * daemon has no resume, so this is a fresh transfer; the old row is dropped
+   * so the list does not show both.
+   */
+  async function retryTransfer(transferId: SftpTransfer["id"]): Promise<void> {
+    const old = transfers.value.find((item) => item.id === transferId);
+    if (old === undefined || old.state === "running" || old.state === "done") {
+      return;
+    }
+    transfers.value = transfers.value.filter((item) => item.id !== transferId);
+    switch (old.kind) {
+      case "upload":
+        await upload(old.sessionId, old.localPath, old.remotePath);
+        break;
+      case "download":
+        await download(old.sessionId, old.remotePath, old.localPath);
+        break;
+      case "packUpload":
+        await packUpload(old.sessionId, old.localPath, old.remotePath);
+        break;
+      case "packDownload":
+        await packDownload(old.sessionId, old.remotePath, old.localPath);
+        break;
+    }
+  }
+
   function isUnknownProgramId(error: DaemonError): boolean {
     return /unknown program id/i.test(error.message);
   }
@@ -1259,7 +1297,13 @@ export const useSftpStore = defineStore("sftp", () => {
   watch(
     () => connection.sessionEpoch,
     (epoch) => {
-      subscriptionId.value = null;
+      // `events.dropped` bumps the epoch on the same daemon session, where this
+      // subscription is still live. Re-subscribing used to stack a duplicate
+      // each time, so every chunk arrived N times, the queue overflowed again
+      // and the next drop added another one.
+      if (subscribedEpoch !== connection.daemonEpoch) {
+        subscriptionId.value = null;
+      }
       if (epoch === 0) {
         return;
       }
@@ -1307,6 +1351,7 @@ export const useSftpStore = defineStore("sftp", () => {
     openWithLocal,
     openEntry,
     cancelTransfer,
+    retryTransfer,
     retainSidecar,
     releaseSidecar,
     clearFinishedTransfers,

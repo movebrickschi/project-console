@@ -15,6 +15,9 @@ let subscribers = 0;
 export function useNow(): Ref<number> {
   subscribers += 1;
   if (timer === null) {
+    // The clock stops while nobody watches; without this the first second
+    // after a remount shows durations computed from the old time.
+    now.value = Date.now();
     timer = window.setInterval(() => {
       now.value = Date.now();
     }, TICK_MS);

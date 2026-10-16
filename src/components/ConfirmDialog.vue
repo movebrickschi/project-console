@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useDialogFocus } from "../composables/dialogFocus";
 
 const props = withDefaults(
   defineProps<{
@@ -89,6 +90,10 @@ watch(
   },
   { immediate: true },
 );
+
+// This dialog focuses its own field and traps Tab; also hand focus back to
+// the control that opened it.
+useDialogFocus({ isOpen: () => props.open, root: dialogRoot, trap: false, initialFocus: false });
 </script>
 
 <template>

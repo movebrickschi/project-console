@@ -44,6 +44,7 @@ const emit = defineEmits<{
   restart: [];
   stop: [];
   reload: [];
+  retry: [];
   kill: [signal: "TERM" | "KILL"];
   openContainer: [containerId: string];
   openPath: [path: string];
@@ -299,7 +300,10 @@ async function toggleWatch(): Promise<void> {
     </header>
     <p class="hint muted">{{ caps.familyHint }}</p>
     <p v-if="loading && !logOpen" class="muted">正在读取 /proc …</p>
-    <p v-if="error && !logOpen" class="error">{{ error }}</p>
+    <p v-if="error && !logOpen" class="error" role="alert">
+      {{ error }}
+      <button type="button" class="button button--small" :disabled="loading" @click="emit('retry')">重试</button>
+    </p>
 
     <HostLogPane
       v-if="monitor.logView"

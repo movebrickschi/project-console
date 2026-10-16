@@ -106,11 +106,20 @@ function setup(
       sftpStore = sftpStore.filter((candidate) => candidate.id !== params.sessionId);
       return { accepted: true };
     },
-    "hosts.list": () => ({ items: hosts }),
+    "hosts.list": () => {
+      if (failHostsList > 0) {
+        failHostsList -= 1;
+        throw new Error("daemon busy");
+      }
+      return { items: hosts };
+    },
   });
 
   return { host, openedSsh, closedSsh, openedSftp, closedSftp, renamedShell };
 }
+
+/** Number of upcoming hosts.list calls that should fail. */
+let failHostsList = 0;
 
 function testRouter(): Router {
   return createRouter({
@@ -161,6 +170,7 @@ async function clickMenuItem(wrapper: Mounted["wrapper"], label: string): Promis
 
 describe("WorkspaceTabBar", () => {
   beforeEach(() => {
+    failHostsList = 0;
     window.localStorage.clear();
     document.body.innerHTML = "";
   });
@@ -413,6 +423,36 @@ describe("WorkspaceTabBar new session picker", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await flushPromises();
     expect(wrapper.find(".workspace-picker").exists()).toBe(false);
+  });
+
+  it("shows a picker load failure with a retry instead of an empty list", async () => {
+    setup([], [], [sampleHost()]);
+    failHostsList = 1;
+    const router = testRouter();
+    await router.push({ name: "hosts" });
+    const { wrapper } = await mountBar(router);
+
+    await wrapper.get('[aria-label="新建会话"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("加载主机列表失败");
+    expect(wrapper.find(".picker-host").exists()).toBe(false);
+
+    const retry = wrapper.findAll("button").find((button) => button.text() === "重试");
+    await retry?.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("加载主机列表失败");
+    expect(wrapper.find(".picker-host").exists()).toBe(true);
+  });
+
+  it("opens the tab menu from the keyboard with Shift+F10", async () => {
+    setup([sampleSshSession()]);
+    const router = testRouter();
+    await router.push({ name: "hosts" });
+    const { wrapper } = await mountBar(router);
+
+    await wrapper.get(".workspace-tab-main").trigger("keydown", { key: "F10", shiftKey: true });
+    await flushPromises();
+    expect(menuItems(wrapper)).toContain("文件管理");
   });
 
   it("sends an empty picker to the hosts page", async () => {

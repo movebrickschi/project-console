@@ -6,7 +6,7 @@ import { isNotFound, toDaemonError, type DaemonError } from "../api/errors";
 import type { ShellSessionId, ShellSessionInfo, SubscriptionId } from "../api/generated";
 import { bytesToBase64 } from "../utils/base64";
 import { useConnectionStore } from "./connection";
-import { createSessionStream, type DataSink } from "./sessionStream";
+import { createSessionStream, type DataSink, type SinkHooks } from "./sessionStream";
 import { DEFAULT_COLS, DEFAULT_ROWS } from "./sshSessions";
 import { useUiStore } from "./ui";
 import { useWorkspaceTabsStore } from "./workspaceTabs";
@@ -59,6 +59,8 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
   });
 
   let subscribeFlight: Promise<void> | null = null;
+  /** `connection.daemonEpoch` the current subscription was made under. */
+  let subscribedEpoch = -1;
 
   async function ensureSubscribed(): Promise<void> {
     if (subscriptionId.value !== null) {
@@ -69,8 +71,10 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
       return;
     }
     subscribeFlight = (async () => {
+      const epoch = connection.daemonEpoch;
       const result = await api.subscribe({ topics: ["shell"], runIds: [] });
       subscriptionId.value = result.subscriptionId;
+      subscribedEpoch = epoch;
     })();
     try {
       await subscribeFlight;
@@ -88,12 +92,12 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
       error.value = null;
       if (
         activeSessionId.value !== null &&
-        !result.items.some((session) => session.id === activeSessionId.value)
+        !sessions.value.some((session) => session.id === activeSessionId.value)
       ) {
-        activeSessionId.value = result.items.at(-1)?.id ?? null;
+        activeSessionId.value = sessions.value.at(-1)?.id ?? null;
       }
-      if (activeSessionId.value === null && result.items.length > 0) {
-        activeSessionId.value = result.items.at(-1)?.id ?? null;
+      if (activeSessionId.value === null && sessions.value.length > 0) {
+        activeSessionId.value = sessions.value.at(-1)?.id ?? null;
       }
     } catch (caught) {
       error.value = toDaemonError(caught);
@@ -130,7 +134,17 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     return result.session;
   }
 
+  /** Sessions whose last write failed; the next failure stays quiet. */
+  const inputFailed = new Set<ShellSessionId>();
+
   async function sendBytes(sessionId: ShellSessionId, bytes: Uint8Array): Promise<boolean> {
+    const state = sessions.value.find((session) => session.id === sessionId)?.state;
+    if (state === "closed" || state === "failed") {
+      // The pane already says the session ended. Keystrokes, and the replies
+      // xterm generates on its own (focus, cursor reports), used to raise one
+      // error toast each.
+      return false;
+    }
     try {
       for (let index = 0; index < bytes.length; index += INPUT_CHUNK_BYTES) {
         await api.writeShellSession({
@@ -138,9 +152,13 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
           dataBase64: bytesToBase64(bytes.subarray(index, index + INPUT_CHUNK_BYTES)),
         });
       }
+      inputFailed.delete(sessionId);
       return true;
     } catch (caught) {
-      ui.reportError(toDaemonError(caught), "发送终端输入失败");
+      if (!inputFailed.has(sessionId)) {
+        inputFailed.add(sessionId);
+        ui.reportError(toDaemonError(caught), "发送终端输入失败");
+      }
       return false;
     }
   }
@@ -297,7 +315,13 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
   watch(
     () => connection.sessionEpoch,
     (epoch) => {
-      subscriptionId.value = null;
+      // `events.dropped` bumps the epoch on the same daemon session, where this
+      // subscription is still live. Re-subscribing used to stack a duplicate
+      // each time, so every chunk arrived N times, the queue overflowed again
+      // and the next drop added another one.
+      if (subscribedEpoch !== connection.daemonEpoch) {
+        subscriptionId.value = null;
+      }
       if (epoch === 0) {
         return;
       }
@@ -322,8 +346,8 @@ export const useShellSessionsStore = defineStore("shellSessions", () => {
     duplicate,
     reconnect,
     attach: stream.attach,
-    registerSink: (sessionId: ShellSessionId, sink: DataSink) =>
-      stream.registerSink(sessionId, sink),
+    registerSink: (sessionId: ShellSessionId, sink: DataSink, hooks?: SinkHooks) =>
+      stream.registerSink(sessionId, sink, hooks),
     sendInput,
     sendBytes,
     resize,
