@@ -15,6 +15,8 @@ use std::{
 struct State {
     files: HashSet<PathBuf>,
     dirs: HashSet<PathBuf>,
+    /// Exact files approved as an overwrite target (a download destination).
+    writable: HashSet<PathBuf>,
 }
 
 /// Process-wide store of host-granted local paths for SFTP I/O.
@@ -57,6 +59,38 @@ impl LocalPathAllowlist {
             granted_dirs.push(display);
         }
         Ok((granted_files, granted_dirs))
+    }
+
+    /// Registers exact files as write targets; they become readable too.
+    pub(crate) fn grant_writable(&self, files: &[String]) -> Result<(), String> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "local path allowlist lock poisoned".to_owned())?;
+        for raw in files {
+            let normalized = normalize_path(Path::new(raw))?;
+            guard.files.insert(normalized.clone());
+            guard.writable.insert(normalized);
+        }
+        Ok(())
+    }
+
+    /// Ensures `path` was granted as a write target; a read grant is not enough.
+    pub(crate) fn require_writable(&self, path: &Path) -> Result<PathBuf, String> {
+        let normalized = normalize_path(path)?;
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| "local path allowlist lock poisoned".to_owned())?;
+        if guard
+            .writable
+            .iter()
+            .any(|item| paths_equal(item, &normalized))
+        {
+            Ok(normalized)
+        } else {
+            Err("local path is not approved as a download target".to_owned())
+        }
     }
 
     /// True when `path` is an approved file or lives under an approved directory.
@@ -223,6 +257,28 @@ mod tests {
             .expect("grant dir");
         assert!(allowlist.is_allowed(&child));
         assert!(allowlist.is_allowed(&root));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_read_grant_does_not_make_a_file_writable() {
+        let allowlist = LocalPathAllowlist::new();
+        let root = std::env::temp_dir().join(format!("pc-daemon-write-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("temp dir");
+        let inside = root.join("existing.txt");
+        fs::write(&inside, b"keep").expect("seed");
+        allowlist
+            .grant(&[], &[root.to_string_lossy().into_owned()])
+            .expect("grant dir");
+        assert!(allowlist.is_allowed(&inside));
+        assert!(allowlist.require_writable(&inside).is_err());
+        let target = root.join("download.bin");
+        allowlist
+            .grant_writable(&[target.to_string_lossy().into_owned()])
+            .expect("grant writable");
+        assert!(allowlist.require_writable(&target).is_ok());
+        assert!(allowlist.is_allowed(&target));
         let _ = fs::remove_dir_all(&root);
     }
 

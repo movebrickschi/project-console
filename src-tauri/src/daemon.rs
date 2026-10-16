@@ -321,7 +321,14 @@ fn ensure_sftp_local_paths_allowed(method: RpcMethod, params: &Value) -> Result<
                 data: Some(json!({ "field": key })),
             });
         }
-        if !path_allowlist::is_path_allowed(std::path::Path::new(raw)) {
+        // A download overwrites its target, so a read approval (a file inside
+        // a picked folder, the backdrop image) is not enough for it.
+        let approved = if method == RpcMethod::SftpDownload {
+            path_allowlist::require_writable_file(std::path::Path::new(raw)).is_ok()
+        } else {
+            path_allowlist::is_path_allowed(std::path::Path::new(raw))
+        };
+        if !approved {
             return Err(CommandError {
                 code: console_proto::ErrorCode::InvalidParams.value(),
                 message: format!("local path is not approved for this session: {key}"),
@@ -344,12 +351,18 @@ async fn grant_daemon_sftp_local_paths(
     method: RpcMethod,
     params: &Value,
 ) -> Result<(), CommandError> {
+    let mut writable_files: Vec<String> = Vec::new();
     let (files, dirs): (Vec<String>, Vec<String>) = match method {
         RpcMethod::SftpUpload | RpcMethod::SftpDownload => {
             let path = params
                 .get("localPath")
                 .and_then(Value::as_str)
                 .ok_or_else(|| CommandError::internal("missing localPath for grant"))?;
+            if method == RpcMethod::SftpDownload {
+                // Already checked against the host's writable set above. It stays
+                // in `files` too so a daemon without write grants still accepts it.
+                writable_files.push(path.to_owned());
+            }
             (vec![path.to_owned()], Vec::new())
         }
         RpcMethod::SftpPackUpload => {
@@ -376,7 +389,7 @@ async fn grant_daemon_sftp_local_paths(
     client
         .call(
             RpcMethod::SystemGrantLocalPaths,
-            json!({ "files": files, "dirs": dirs }),
+            json!({ "files": files, "dirs": dirs, "writableFiles": writable_files }),
         )
         .await
         .map(|_| ())

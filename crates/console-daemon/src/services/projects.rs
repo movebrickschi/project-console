@@ -823,11 +823,52 @@ fn remote_urls(config: &str) -> Vec<(String, String)> {
         }
         let value = value.trim().trim_matches('"');
         if !value.is_empty() {
-            found.push((name, value.to_owned()));
+            found.push((name, redact_url_credentials(value)));
             section = None;
         }
     }
     found
+}
+
+/// Drops `user:token@` from an http(s)/ssh URL. A remote cloned with a
+/// personal access token embedded would otherwise show that token on every
+/// project card.
+fn redact_url_credentials(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at) = authority.rfind('@') else {
+        return url.to_owned();
+    };
+    let userinfo = &authority[..at];
+    // `ssh://git@host/...` names an account, not a secret: keep it.
+    if !userinfo.contains(':') && scheme.eq_ignore_ascii_case("ssh") {
+        return url.to_owned();
+    }
+    format!("{scheme}://{}", &rest[at + 1..])
+}
+
+#[cfg(test)]
+#[test]
+fn remote_url_credentials_are_redacted() {
+    assert_eq!(
+        redact_url_credentials("https://bob:ghp_secret@github.com/a/b.git"),
+        "https://github.com/a/b.git"
+    );
+    assert_eq!(
+        redact_url_credentials("https://ghp_secret@github.com/a/b.git"),
+        "https://github.com/a/b.git"
+    );
+    assert_eq!(
+        redact_url_credentials("ssh://git@github.com/a/b.git"),
+        "ssh://git@github.com/a/b.git"
+    );
+    assert_eq!(
+        redact_url_credentials("git@github.com:a/b.git"),
+        "git@github.com:a/b.git"
+    );
 }
 
 fn remote_section_name(header: &str) -> Option<String> {

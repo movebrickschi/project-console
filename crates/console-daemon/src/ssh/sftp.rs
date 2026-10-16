@@ -55,6 +55,26 @@ const ESTABLISH_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const SFTP_EDIT_LIMIT_BYTES: u64 = 512 * 1024;
 /// Buffer size for streaming transfers in either direction.
 const TRANSFER_CHUNK_BYTES: usize = 64 * 1024;
+/// Serialized budget for the entries of one `sftp.list` reply; half the IPC
+/// frame keeps room for the envelope. Roughly 2,000+ typical entries.
+const LISTING_REPLY_BYTE_LIMIT: usize = console_proto::MAX_FRAME_BYTES / 2;
+
+/// Keeps the leading entries whose JSON fits `budget` and returns how many
+/// were dropped. A huge directory (mail spools, caches) used to produce a
+/// reply over the frame limit, which the GUI saw as a failed listing.
+fn fit_listing(entries: &mut Vec<SftpEntry>, budget: usize) -> u32 {
+    let mut used = 0_usize;
+    let keep = entries
+        .iter()
+        .take_while(|entry| {
+            used += serde_json::to_vec(entry).map_or(512, |encoded| encoded.len()) + 1;
+            used <= budget
+        })
+        .count();
+    let omitted = entries.len() - keep;
+    entries.truncate(keep);
+    u32::try_from(omitted).unwrap_or(u32::MAX)
+}
 /// Minimum pause between two progress events of one transfer.
 const TRANSFER_EVENT_INTERVAL: Duration = Duration::from_millis(150);
 /// How long daemon shutdown waits for session teardown.
@@ -263,7 +283,7 @@ impl SftpSessionManager {
         &self,
         session_id: &SftpSessionId,
         path: &str,
-    ) -> SftpOpResult<(String, Vec<SftpEntry>)> {
+    ) -> SftpOpResult<(String, Vec<SftpEntry>, u32)> {
         let (link, home) = self.connected(session_id)?;
         let resolved = resolve_path(&link.sftp, home.as_deref(), path).await?;
         let dir = link
@@ -286,7 +306,11 @@ impl SftpSessionManager {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 .then_with(|| a.name.cmp(&b.name))
         });
-        Ok((resolved, entries))
+        let omitted = fit_listing(&mut entries, LISTING_REPLY_BYTE_LIMIT);
+        if omitted > 0 {
+            warn!(path = %resolved, omitted, "truncated a directory listing to fit the IPC frame");
+        }
+        Ok((resolved, entries, omitted))
     }
 
     /// Reads a file for in-app editing. Files above the edit cap are refused
@@ -1154,7 +1178,13 @@ async fn run_pack_download(
     let parent = posix_parent(&transfer.remote_path);
     let name = posix_file_name(&transfer.remote_path);
     let parent_arg = posix_single_quote(&parent);
-    let name_arg = posix_single_quote(name);
+    // Quoting stops the shell, not tar: a name like `-rf` or `--to-command=...`
+    // would be read as an option. `./` keeps it a member name.
+    let name_arg = if name.starts_with('-') {
+        posix_single_quote(&format!("./{name}"))
+    } else {
+        posix_single_quote(name)
+    };
     let archive_arg = posix_single_quote(&remote_archive);
     let pack_cmd = format!("tar -C {parent_arg} -czf {archive_arg} {name_arg}");
     let packed = exec_command(&link.handle, &pack_cmd, None, Duration::from_secs(120))
@@ -1562,6 +1592,32 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn huge_listings_are_trimmed_to_the_reply_budget() {
+        let mut entries: Vec<SftpEntry> = (0..20_000)
+            .map(|index| SftpEntry {
+                name: format!("session-cache-{index:06}.json"),
+                path: format!("/var/lib/app/cache/session-cache-{index:06}.json"),
+                is_dir: false,
+                is_symlink: false,
+                size: 4_096,
+                modified_at: None,
+                permissions: "-rw-r--r--".to_owned(),
+                owner: "www-data".to_owned(),
+                group: "www-data".to_owned(),
+            })
+            .collect();
+        let omitted = super::fit_listing(&mut entries, super::LISTING_REPLY_BYTE_LIMIT);
+        assert!(omitted > 0);
+        assert_eq!(entries.len() + omitted as usize, 20_000);
+        assert!(serde_json::to_vec(&entries).unwrap().len() <= super::LISTING_REPLY_BYTE_LIMIT);
+        assert_eq!(entries[0].name, "session-cache-000000.json");
+
+        let mut small = entries[..3].to_vec();
+        assert_eq!(super::fit_listing(&mut small, super::LISTING_REPLY_BYTE_LIMIT), 0);
+        assert_eq!(small.len(), 3);
+    }
+
     use super::*;
 
     #[test]

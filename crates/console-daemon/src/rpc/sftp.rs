@@ -37,11 +37,15 @@ pub(crate) async fn dispatch(
         }
         RpcMethod::SftpList => {
             let params: ListSftpDirectoryParams = parse(params)?;
-            let (path, entries) = manager
+            let (path, entries, omitted) = manager
                 .list_directory(&params.session_id, &params.path)
                 .await
                 .map_err(map_error)?;
-            serialize(ListSftpDirectoryResult { path, entries })
+            serialize(ListSftpDirectoryResult {
+                path,
+                entries,
+                omitted: (omitted > 0).then_some(omitted),
+            })
         }
         RpcMethod::SftpRealpath => {
             let params: RealpathSftpParams = parse(params)?;
@@ -91,7 +95,13 @@ pub(crate) async fn dispatch(
         }
         RpcMethod::SftpDownload => {
             let params: DownloadSftpFileParams = parse(params)?;
-            require_local_path(local_paths, &params.local_path, "localPath")?;
+            // The download truncates its target, so it needs a write grant.
+            local_paths
+                .require_writable(Path::new(&params.local_path))
+                .map_err(|message| {
+                    RpcError::new(ErrorCode::Validation, message)
+                        .with_data(json!({ "field": "localPath" }))
+                })?;
             let transfer = manager
                 .download(&params.session_id, &params.remote_path, &params.local_path)
                 .await

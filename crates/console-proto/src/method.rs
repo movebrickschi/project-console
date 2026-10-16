@@ -467,6 +467,11 @@ pub struct GrantLocalPathsParams {
     /// Directory prefixes; any path under these is allowed for transfer.
     #[serde(default)]
     pub dirs: Vec<String>,
+    /// Exact files the host approved as a download target. A download
+    /// overwrites its local path, so a read grant (a file inside a picked
+    /// folder) is not enough for it. Older hosts omit this field.
+    #[serde(default)]
+    pub writable_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
@@ -1023,6 +1028,11 @@ pub struct ListSftpDirectoryResult {
     /// Canonical absolute path that was actually listed.
     pub path: String,
     pub entries: Vec<SftpEntry>,
+    /// Entries left out so the reply fits one IPC frame. Directories sort
+    /// first, so the omitted ones are the last files by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub omitted: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]

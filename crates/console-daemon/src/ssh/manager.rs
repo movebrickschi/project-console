@@ -66,7 +66,9 @@ const OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(8);
 /// Output larger than this is flushed immediately.
 const OUTPUT_FLUSH_BYTES: usize = 32 * 1024;
 /// Encoded payload budget for one `ssh.attach` reply, far below the frame cap.
-const ATTACH_REPLY_BASE64_LIMIT: usize = 512 * 1024;
+/// Serialized size budget for the chunks of one attach page. Half the IPC
+/// frame limit leaves ample room for the session snapshot and the envelope.
+const ATTACH_REPLY_BYTE_LIMIT: usize = console_proto::MAX_FRAME_BYTES / 2;
 /// Queued keystrokes and pastes per session.
 const INPUT_QUEUE_CAPACITY: usize = 256;
 /// How long a write may wait for queue space before reporting backpressure.
@@ -332,7 +334,7 @@ impl SshSessionManager {
             .get(session_id)
             .ok_or_else(|| SshError::SessionNotFound(session_id.clone()))?;
         let scrollback = lock(&entry.shared.scrollback);
-        let (chunks, more) = scrollback.chunks_after(after_seq, ATTACH_REPLY_BASE64_LIMIT);
+        let (chunks, more) = scrollback.chunks_after(after_seq, ATTACH_REPLY_BYTE_LIMIT);
         let first_available = scrollback.first_available_seq();
         Ok((entry.shared.snapshot(), chunks, first_available, more))
     }
@@ -393,6 +395,11 @@ impl SshSessionManager {
         pid: u32,
         signal: Option<&str>,
     ) -> SshResult<()> {
+        // `kill 0` would signal the script's own process group (sudo's, when
+        // elevated), and PID 1 is init: neither is a process-level fix.
+        if pid <= 1 {
+            return Err(SshError::Validation(format!("refusing to signal pid {pid}")));
+        }
         let runner = self.runner(session_id)?;
         let signal = match signal {
             Some(value) if value.eq_ignore_ascii_case("KILL") => "KILL",

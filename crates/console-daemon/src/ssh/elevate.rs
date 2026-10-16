@@ -98,6 +98,10 @@ impl SudoCredential {
 /// `$pc_err` for callers that report why something was refused, and
 /// `pc_sudo_rejected` tells whether that was sudo turning the password down.
 ///
+/// `$pc_err` comes from `mktemp` where it exists: a fixed name under a shared
+/// `/tmp` could be pre-planted as a symlink by another user, and the
+/// redirect would then truncate whatever it points at.
+///
 /// The password is a single-quoted literal and `printf` is a builtin in
 /// every `sh` seen in practice (dash, bash, busybox, ksh), so it never shows
 /// up in a process list; the script only travels over the encrypted channel.
@@ -106,7 +110,7 @@ pub(crate) fn sudo_prelude(password: Option<&str>) -> String {
     format!(
         r#"
 PC_SUDO_PW={quoted}
-pc_err=${{TMPDIR:-/tmp}}/.pc-ctr-$$.err
+pc_err=$(mktemp 2>/dev/null) || pc_err=${{TMPDIR:-/tmp}}/.pc-ctr-$.err
 trap 'rm -f "$pc_err"' EXIT
 pc_sudo_rejected() {{
   grep -qiE '{REJECTION_PATTERNS}' "$pc_err" 2>/dev/null

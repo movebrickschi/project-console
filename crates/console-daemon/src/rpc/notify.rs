@@ -69,14 +69,10 @@ pub(crate) async fn dispatch(
         }
         RpcMethod::NotifyDeleteChannel => {
             let params: DeleteNotifyChannelParams = decode(params)?;
-            let in_use = channels
-                .watch_labels(&params.channel_id)
-                .await
-                .map_err(map_storage_error)?;
-            if !in_use.is_empty() {
+            let in_use_error = |in_use: Vec<String>| {
                 // Deleting would leave those watches unable to reach anyone,
                 // and the remote cron would keep running against a dead config.
-                return Err(RpcError::new(
+                RpcError::new(
                     ErrorCode::Validation,
                     format!(
                         "still used by {} process alert(s): {}",
@@ -84,12 +80,30 @@ pub(crate) async fn dispatch(
                         in_use.join("、")
                     ),
                 )
-                .with_data(json!({ "field": "channelId", "watches": in_use })));
-            }
-            let deleted = channels
-                .delete(&params.channel_id)
+                .with_data(json!({ "field": "channelId", "watches": in_use }))
+            };
+            let in_use = channels
+                .watch_labels(&params.channel_id)
                 .await
                 .map_err(map_storage_error)?;
+            if !in_use.is_empty() {
+                return Err(in_use_error(in_use));
+            }
+            let deleted = match channels.delete(&params.channel_id).await {
+                Ok(deleted) => deleted,
+                Err(error) => {
+                    // A watch created after the check above makes the foreign
+                    // key refuse the delete; report it as in use, not a fault.
+                    let in_use = channels
+                        .watch_labels(&params.channel_id)
+                        .await
+                        .unwrap_or_default();
+                    if !in_use.is_empty() {
+                        return Err(in_use_error(in_use));
+                    }
+                    return Err(map_storage_error(error));
+                }
+            };
             encode(DeleteResult { deleted })
         }
         _ => Err(RpcError::new(

@@ -187,21 +187,16 @@ impl HostService {
         self.ensure_unique_name(&fields.name, Some(&host.id))
             .await?;
 
+        // Clearing goes first: a row that claims no secret while one lingers
+        // is harmless. New secrets are stored only once the row update has
+        // gone through, so a rejected edit never replaces the stored password.
         if params.clear_secret {
             self.secrets.delete(&host.id, SecretKind::Login).await?;
             host.has_secret = false;
-        } else if let Some(secret) = secret {
-            self.secrets
-                .set(&host.id, SecretKind::Login, secret)
-                .await?;
-            host.has_secret = true;
         }
         if params.clear_sudo_secret {
             self.secrets.delete(&host.id, SecretKind::Sudo).await?;
             host.has_sudo_secret = false;
-        } else if let Some(secret) = sudo_secret {
-            self.secrets.set(&host.id, SecretKind::Sudo, secret).await?;
-            host.has_sudo_secret = true;
         }
 
         host.name = fields.name;
@@ -215,6 +210,27 @@ impl HostService {
         host.updated_at = utc_now();
 
         if !self.repository.update(host.clone()).await? {
+            return Err(HostServiceError::NotFound(host.id));
+        }
+
+        let mut flags_changed = false;
+        if !params.clear_secret
+            && let Some(secret) = secret
+        {
+            self.secrets
+                .set(&host.id, SecretKind::Login, secret)
+                .await?;
+            flags_changed |= !host.has_secret;
+            host.has_secret = true;
+        }
+        if !params.clear_sudo_secret
+            && let Some(secret) = sudo_secret
+        {
+            self.secrets.set(&host.id, SecretKind::Sudo, secret).await?;
+            flags_changed |= !host.has_sudo_secret;
+            host.has_sudo_secret = true;
+        }
+        if flags_changed && !self.repository.update(host.clone()).await? {
             return Err(HostServiceError::NotFound(host.id));
         }
         Ok(host)

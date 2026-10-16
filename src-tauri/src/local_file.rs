@@ -110,7 +110,8 @@ pub async fn pick_save_file<R: Runtime>(
     match rx.await {
         Ok(Some(file)) => {
             let path = file_path_to_pathbuf(file)?;
-            Ok(Some(path_allowlist::approve_file(&path)?))
+            // The operator chose this exact file to be (over)written.
+            Ok(Some(path_allowlist::approve_writable_file(&path)?))
         }
         Ok(None) => Ok(None),
         Err(_) => Err("save dialog closed unexpectedly".to_owned()),
@@ -232,7 +233,7 @@ pub fn read_local_file_chunk(path: String, offset: u64, length: u32) -> Result<S
 /// Creates or truncates the destination of an incoming transfer.
 #[tauri::command]
 pub fn create_local_file(path: String) -> Result<(), String> {
-    let path = path_allowlist::require_allowed(Path::new(&path))?;
+    let path = path_allowlist::require_writable_file(Path::new(&path))?;
     if path
         .parent()
         .is_some_and(|parent| !parent.as_os_str().is_empty() && !parent.is_dir())
@@ -245,14 +246,13 @@ pub fn create_local_file(path: String) -> Result<(), String> {
         .truncate(true)
         .open(&path)
         .map_err(|error| format!("无法创建文件：{error}"))?;
-    let _ = path_allowlist::approve_file(&path)?;
     Ok(())
 }
 
 /// Appends one chunk to a file created for an incoming transfer.
 #[tauri::command]
 pub fn append_local_file(path: String, data_base64: String) -> Result<(), String> {
-    let path = path_allowlist::require_allowed(Path::new(&path))?;
+    let path = path_allowlist::require_writable_file(Path::new(&path))?;
     let bytes = STANDARD
         .decode(data_base64)
         .map_err(|_| "文件内容不是有效的 Base64".to_owned())?;
@@ -317,14 +317,16 @@ pub fn prepare_open_cache_path(file_name: String) -> Result<String, String> {
     let _ = path_allowlist::approve_dir(&folder)?;
     let safe = sanitize_file_name(&file_name);
     let destination = folder.join(safe);
-    path_allowlist::approve_file(&destination)
+    path_allowlist::approve_writable_file(&destination)
 }
 
 /// Opens a previously downloaded local file with the system default app, or
 /// with a previously picked program identified by `program_id`.
 #[tauri::command]
 pub fn open_local_path(path: String, program_id: Option<String>) -> Result<(), String> {
-    let path = path_allowlist::require_allowed(Path::new(&path))?;
+    // Only files this host downloaded for opening; a read approval (say, a
+    // picked folder) must not turn into launching whatever sits in it.
+    let path = path_allowlist::require_writable_file(Path::new(&path))?;
     if !path.is_file() {
         return Err("要打开的本地文件不存在".to_owned());
     }
@@ -362,7 +364,7 @@ pub fn join_save_path(directory: String, file_name: String) -> Result<String, St
     }
     let safe = sanitize_file_name(&file_name);
     let destination = unique_path(&directory, &safe);
-    path_allowlist::approve_file(&destination)
+    path_allowlist::approve_writable_file(&destination)
 }
 
 fn is_reserved_windows_name(name: &str) -> bool {
@@ -426,7 +428,7 @@ fn unique_path(directory: &Path, file_name: &str) -> PathBuf {
 /// Deletes an allowlisted local file. Used to discard partial ZMODEM downloads.
 #[tauri::command]
 pub fn remove_local_file(path: String) -> Result<(), String> {
-    let path = path_allowlist::require_allowed(Path::new(&path))?;
+    let path = path_allowlist::require_writable_file(Path::new(&path))?;
     if path.is_dir() {
         return Err("refusing to remove a directory".to_owned());
     }

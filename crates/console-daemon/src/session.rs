@@ -14,11 +14,12 @@ use std::{
 };
 
 use console_proto::{
-    DomainEvent, EVENT_NOTIFICATION_METHOD, EventNotification, EventTopic, JsonRpcNotification,
-    JsonRpcResponse, LogBatch, LogEntry, LogGap, MAX_LOG_BATCH_ENTRIES, RunId, ShellDataChunk,
-    ShellGap, ShellSessionId, SshDataChunk, SshGap, SshSessionId, SubscribeParams, SubscriptionId,
+    DomainEvent, EVENT_NOTIFICATION_METHOD, ErrorCode, EventNotification, EventTopic,
+    JsonRpcNotification, JsonRpcResponse, LogBatch, LogEntry, LogGap, MAX_LOG_BATCH_ENTRIES, RunId, ShellDataChunk,
+    RpcError, ShellGap, ShellSessionId, SshDataChunk, SshGap, SshSessionId, SubscribeParams,
+    SubscriptionId,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt},
     sync::{broadcast, mpsc},
@@ -458,9 +459,27 @@ where
 
         match result {
             Ok(()) => {}
-            // An oversized notification must not take the connection down.
+            // An oversized frame must not take the connection down, and must not
+            // vanish either: a lost response leaves the caller waiting for its
+            // whole request timeout (a terminal replay then looks frozen), and a
+            // lost notification leaves the client with a silent hole.
             Err(DaemonError::FrameTooLarge(limit)) => {
-                warn!(limit, "dropped an outbound frame that exceeded the limit");
+                let Some(replacement) = oversized_replacement(&message, limit) else {
+                    continue;
+                };
+                let written = match &replacement {
+                    Outbound::Response(response) => {
+                        framing::write_frame(&mut writer, response.as_ref()).await
+                    }
+                    Outbound::Notification(notification) => {
+                        framing::write_frame(&mut writer, notification.as_ref()).await
+                    }
+                    Outbound::Close => Ok(()),
+                };
+                if let Err(error) = written {
+                    debug!(%error, "outbound writer stopped");
+                    return;
+                }
             }
             Err(error) => {
                 debug!(%error, "outbound writer stopped");
@@ -471,6 +490,142 @@ where
     let _ = writer.shutdown().await;
 }
 
+/// Builds the small frame sent in place of one that exceeded `limit`.
+///
+/// A response becomes an error with the same id, so the caller fails fast and
+/// can retry or page; a notification becomes `events.dropped` on the same
+/// subscription, which makes the client resynchronize from snapshots.
+fn oversized_replacement(message: &Outbound, limit: usize) -> Option<Outbound> {
+    match message {
+        Outbound::Response(response) => {
+            let bytes = serde_json::to_vec(response.as_ref()).map_or(0, |encoded| encoded.len());
+            let (id, shape) = match response.as_ref() {
+                JsonRpcResponse::Success(success) => {
+                    let shape = success.result.as_object().map_or_else(
+                        || "non-object".to_owned(),
+                        |object| object.keys().cloned().collect::<Vec<_>>().join(","),
+                    );
+                    (Some(success.id.clone()), shape)
+                }
+                JsonRpcResponse::Failure(failure) => (failure.id.clone(), "error".to_owned()),
+            };
+            warn!(
+                limit,
+                bytes,
+                id = ?id,
+                result_fields = %shape,
+                "replaced an oversized response with an error"
+            );
+            Some(Outbound::Response(Box::new(JsonRpcResponse::failure(
+                id,
+                RpcError::new(
+                    ErrorCode::InternalError,
+                    format!("the response exceeded the {limit}-byte IPC frame limit"),
+                )
+                .with_data(json!({ "maxBytes": limit, "bytes": bytes })),
+            ))))
+        }
+        Outbound::Notification(notification) => {
+            let bytes =
+                serde_json::to_vec(notification.as_ref()).map_or(0, |encoded| encoded.len());
+            warn!(
+                limit,
+                bytes,
+                topic = %notification.params.topic,
+                "replaced an oversized notification with events.dropped"
+            );
+            let event = DomainEvent::EventsDropped { count: 1 };
+            Some(Outbound::Notification(Box::new(JsonRpcNotification::new(
+                EVENT_NOTIFICATION_METHOD,
+                EventNotification {
+                    subscription_id: notification.params.subscription_id.clone(),
+                    topic: crate::events::topic_label(&event),
+                    occurred_at: utc_now(),
+                    event,
+                },
+            ))))
+        }
+        Outbound::Close => None,
+    }
+}
+
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use console_proto::{JsonRpcResponse, MAX_FRAME_BYTES, RequestId, SubscriptionId};
+    use serde_json::{Value, json};
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        sync::mpsc,
+    };
+
+    use super::*;
+
+    async fn frames_written(messages: Vec<Outbound>) -> Vec<Value> {
+        let (client, server) = tokio::io::duplex(4 * MAX_FRAME_BYTES);
+        let (sender, receiver) = mpsc::channel(16);
+        let writer = tokio::spawn(write_outbound(server, receiver));
+        for message in messages {
+            sender.send(message).await.expect("queue should accept");
+        }
+        drop(sender);
+        writer.await.expect("writer should finish");
+        let mut lines = BufReader::new(client).lines();
+        let mut frames = Vec::new();
+        while let Some(line) = lines.next_line().await.expect("frames should read") {
+            frames.push(serde_json::from_str(&line).expect("frame should be JSON"));
+        }
+        frames
+    }
+
+    #[tokio::test]
+    async fn an_oversized_response_becomes_an_error_with_the_same_id() {
+        let huge = "x".repeat(MAX_FRAME_BYTES + 16);
+        let frames = frames_written(vec![
+            Outbound::Response(Box::new(JsonRpcResponse::success(
+                RequestId::Number(7),
+                json!({ "chunks": huge }),
+            ))),
+            Outbound::Response(Box::new(JsonRpcResponse::success(
+                RequestId::Number(8),
+                json!({ "ok": true }),
+            ))),
+        ])
+        .await;
+
+        assert_eq!(frames.len(), 2, "nothing may be silently dropped");
+        assert_eq!(frames[0]["id"], 7);
+        assert_eq!(frames[0]["error"]["code"], ErrorCode::InternalError.value());
+        assert_eq!(frames[0]["error"]["data"]["maxBytes"], MAX_FRAME_BYTES);
+        assert!(frames[0].get("result").is_none());
+        assert_eq!(frames[1]["id"], 8, "the connection keeps working");
+        assert_eq!(frames[1]["result"]["ok"], true);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_notification_becomes_events_dropped() {
+        let chunk = ShellDataChunk {
+            session_id: ShellSessionId::new("shell-1"),
+            seq: 1,
+            data_base64: "A".repeat(MAX_FRAME_BYTES + 16),
+        };
+        let event = DomainEvent::ShellData { chunk };
+        let notification = Outbound::Notification(Box::new(JsonRpcNotification::new(
+            EVENT_NOTIFICATION_METHOD,
+            EventNotification {
+                subscription_id: SubscriptionId::new("sub-1"),
+                topic: crate::events::topic_label(&event),
+                occurred_at: utc_now(),
+                event,
+            },
+        )));
+        let frames = frames_written(vec![notification]).await;
+
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["params"]["subscriptionId"], "sub-1");
+        assert_eq!(frames[0]["params"]["type"], "events.dropped");
+    }
 }

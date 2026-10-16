@@ -364,6 +364,19 @@ fn parse_cpu(rest: &str) -> Option<CpuCounters> {
     })
 }
 
+/// Longest command line kept for display. A JVM classpath or a node bundle can
+/// run to tens of kilobytes per process, and 400 of them would push the
+/// `ssh.processes` reply past the IPC frame limit. Inspect reads the full
+/// `/proc/<pid>/cmdline` separately.
+const MAX_COMMAND_CHARS: usize = 1_024;
+
+fn clip_command(command: String) -> String {
+    match command.char_indices().nth(MAX_COMMAND_CHARS) {
+        Some((cut, _)) => format!("{}…", &command[..cut]),
+        None => command,
+    }
+}
+
 fn parse_process(rest: &str) -> Option<HostProcess> {
     let mut parts = rest.splitn(10, ' ');
     let pid = parts.next()?.parse().ok()?;
@@ -402,6 +415,7 @@ fn parse_process(rest: &str) -> Option<HostProcess> {
     let (info, container_id, unit) = classify(&command, cgroup.as_deref());
     let name = display_name(&command, &info, unit.as_deref());
     let program = program_of(&command, &info);
+    let command = clip_command(command);
     Some(HostProcess {
         pid,
         ppid,
@@ -1172,5 +1186,20 @@ DS vda1 2048 4096
         assert_eq!(items.len(), 1);
         assert!(items[0].listen);
         assert_eq!(items[0].pid, Some(100));
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn very_long_command_lines_are_clipped_for_display() {
+        let classpath = "/opt/app/lib/dependency.jar:".repeat(2_000);
+        let line = format!("4242 1 app 1.5 2.0 1024 S 99 - java -cp {classpath} com.example.Main");
+        let process = parse_process(&line).expect("parses");
+        assert_eq!(process.command.chars().count(), MAX_COMMAND_CHARS + 1);
+        assert!(process.command.ends_with('…'));
+        assert!(process.command.starts_with("java -cp "));
     }
 }

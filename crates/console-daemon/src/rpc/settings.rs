@@ -15,7 +15,9 @@ use crate::{
 };
 
 const MIN_STOP_TIMEOUT_MS: u32 = 100;
-const MAX_STOP_TIMEOUT_MS: u32 = 600_000;
+/// Matches the per-command ceiling in `services::commands`: a default above
+/// it would pre-fill every new command with a value the daemon refuses.
+const MAX_STOP_TIMEOUT_MS: u32 = 300_000;
 const MIN_LOG_FILE_BYTES: u64 = 64 * 1024;
 const MAX_LOG_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_LOG_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
@@ -142,11 +144,21 @@ pub(crate) fn validate_dingtalk_webhook(url: &str) -> Result<(), String> {
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| "must be an https DingTalk robot URL".to_owned())?;
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    if !host.contains("dingtalk.com") {
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    // The authority must be a bare DingTalk host: a substring test let
+    // `oapi.dingtalk.com@evil.example` or `dingtalk.com.evil.example` carry
+    // alert text and the signing secret to someone else.
+    if authority.contains('@') {
         return Err("must point at a DingTalk robot host".to_owned());
     }
-    if !path.contains("robot/send") && !url.contains("robot/send") {
+    let host = authority
+        .split_once(':')
+        .map_or(authority, |(host, _)| host)
+        .to_ascii_lowercase();
+    if host != "dingtalk.com" && !host.ends_with(".dingtalk.com") {
+        return Err("must point at a DingTalk robot host".to_owned());
+    }
+    if !path.starts_with("robot/send") {
         return Err("must be a DingTalk custom-robot send URL".to_owned());
     }
     Ok(())
@@ -208,5 +220,16 @@ mod tests {
             validate_dingtalk_webhook("https://example.com/robot/send?access_token=a").is_err()
         );
         assert!(validate_dingtalk_webhook("https://oapi.dingtalk.com/other").is_err());
+        assert!(
+            validate_dingtalk_webhook("https://oapi.dingtalk.com@evil.example/robot/send?a=1")
+                .is_err()
+        );
+        assert!(
+            validate_dingtalk_webhook("https://oapi.dingtalk.com.evil.example/robot/send").is_err()
+        );
+        assert!(
+            validate_dingtalk_webhook("https://evil.example/x?u=oapi.dingtalk.com/robot/send")
+                .is_err()
+        );
     }
 }

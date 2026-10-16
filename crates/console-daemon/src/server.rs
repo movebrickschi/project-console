@@ -447,6 +447,9 @@ async fn serve(
         &state.shutdown,
         AcceptPolicy::default(),
         |stream| {
+            // Reap sessions that already ended; the set otherwise keeps one
+            // entry per connection for the life of the daemon.
+            while connections.try_join_next().is_some() {}
             let connection_id = state.next_connection_id.fetch_add(1, Ordering::Relaxed);
             let connection_state = Arc::clone(&state);
             connections.spawn(async move {
@@ -633,6 +636,9 @@ where
             }
         };
 
+        // A JoinSet keeps every finished task until it is joined, so a long
+        // session would otherwise hold one entry per request ever made.
+        while in_flight.try_join_next().is_some() {}
         if authenticated && !runs_inline(request.method) {
             let state = Arc::clone(state);
             let outbound = outbound.clone();
@@ -801,7 +807,7 @@ async fn dispatch_request(
                 Ok(params) => params,
                 Err(dispatch) => return *dispatch,
             };
-            if params.token != state.token {
+            if !token_matches(&params.token, &state.token) {
                 return failure(
                     Some(id),
                     RpcError::new(ErrorCode::Unauthenticated, "invalid daemon credential"),
@@ -905,7 +911,13 @@ async fn dispatch_service(request: ParsedRequest, state: &ServerState) -> Dispat
                 Ok(params) => params,
                 Err(dispatch) => return *dispatch,
             };
-            match state.local_paths.grant(&params.files, &params.dirs) {
+            match state
+                .local_paths
+                .grant(&params.files, &params.dirs)
+                .and_then(|granted| {
+                    state.local_paths.grant_writable(&params.writable_files)?;
+                    Ok(granted)
+                }) {
                 Ok((files, dirs)) => success(id, GrantLocalPathsResult { files, dirs }),
                 Err(message) => failure(
                     Some(id),
@@ -1096,6 +1108,21 @@ fn failure(id: Option<RequestId>, error: RpcError) -> Dispatch {
         follow_up: Vec::new(),
         shutdown: false,
     }
+}
+
+/// Compares the presented credential without returning early on the first
+/// differing byte, so response timing does not leak a prefix of the token.
+fn token_matches(presented: &str, expected: &str) -> bool {
+    let presented = presented.as_bytes();
+    let expected = expected.as_bytes();
+    if presented.len() != expected.len() {
+        return false;
+    }
+    presented
+        .iter()
+        .zip(expected)
+        .fold(0_u8, |diff, (left, right)| diff | (left ^ right))
+        == 0
 }
 
 fn generate_token() -> DaemonResult<String> {

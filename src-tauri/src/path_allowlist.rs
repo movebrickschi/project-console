@@ -26,6 +26,11 @@ struct PathAllowlist {
     files: HashSet<PathBuf>,
     /// Directory prefixes: any path under these is allowed.
     dirs: HashSet<PathBuf>,
+    /// Exact files Rust itself chose as a write or launch target (a joined
+    /// save destination, an open-cache file). Creating, truncating, deleting
+    /// or opening a file needs this, not just a read approval: a picked save
+    /// folder must not let the WebView rewrite every file already in it.
+    writable: HashSet<PathBuf>,
     /// Opaque id to absolute executable path for `open_local_path`.
     programs: HashMap<String, PathBuf>,
 }
@@ -130,6 +135,31 @@ pub fn approve_file(path: &Path) -> Result<String, String> {
     Ok(display)
 }
 
+/// Registers an exact file Rust chose as a write / open target; it is also readable.
+pub fn approve_writable_file(path: &Path) -> Result<String, String> {
+    let normalized = normalize_path(path)?;
+    let display = normalized.to_string_lossy().into_owned();
+    let mut guard = store()
+        .lock()
+        .map_err(|_| "path allowlist lock poisoned".to_owned())?;
+    guard.files.insert(normalized.clone());
+    guard.writable.insert(normalized);
+    Ok(display)
+}
+
+/// Ensures `path` was approved as a write / open target; returns the normalized path.
+pub fn require_writable_file(path: &Path) -> Result<PathBuf, String> {
+    let normalized = normalize_path(path)?;
+    let guard = store()
+        .lock()
+        .map_err(|_| "path allowlist lock poisoned".to_owned())?;
+    if guard.writable.iter().any(|item| paths_equal(item, &normalized)) {
+        Ok(normalized)
+    } else {
+        Err("local path is not approved for writing in this session".to_owned())
+    }
+}
+
 /// Registers a directory prefix (dialog folder pick).
 pub fn approve_dir(path: &Path) -> Result<String, String> {
     let normalized = normalize_path(path)?;
@@ -227,7 +257,10 @@ pub fn filter_known_program_ids(ids: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{approve_dir, approve_file, is_path_allowed, normalize_path};
+    use super::{
+        approve_dir, approve_file, approve_writable_file, is_path_allowed, normalize_path,
+        require_writable_file,
+    };
     use std::fs;
     use std::path::Path;
 
@@ -245,6 +278,22 @@ mod tests {
         fs::write(&child, b"a").expect("seed");
         approve_dir(&root).expect("approve dir");
         assert!(is_path_allowed(&child));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_picked_folder_is_readable_but_not_writable() {
+        let root = std::env::temp_dir().join(format!("pc-allow-write-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("temp dir");
+        let existing = root.join("existing.txt");
+        let target = root.join("target.txt");
+        fs::write(&existing, b"keep").expect("seed");
+        approve_dir(&root).expect("approve dir");
+        assert!(is_path_allowed(&existing));
+        assert!(require_writable_file(&existing).is_err());
+        approve_writable_file(&target).expect("approve target");
+        assert!(require_writable_file(&target).is_ok());
         let _ = fs::remove_dir_all(&root);
     }
 

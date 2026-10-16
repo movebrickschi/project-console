@@ -28,6 +28,13 @@ use crate::{clock::utc_now, events::DomainEventBus};
 
 const MAX_LINE_BYTES: usize = 64 * 1024;
 const MAX_DISK_RECORD_BYTES: usize = 512 * 1024;
+/// Serialized budget for one `logs.tail` reply.
+///
+/// Entry counts alone do not bound the frame: 5 000 ANSI-coloured lines (every
+/// ESC becomes a six-byte `\u001b` in JSON) easily pass the 1 MiB IPC frame
+/// limit, and an oversized reply used to be dropped, leaving the caller waiting
+/// for its full request timeout.
+const TAIL_REPLY_BYTE_LIMIT: usize = 512 * 1024;
 const MAX_RING_ENTRIES: usize = 2_048;
 const MAX_RING_BYTES: usize = 4 * 1024 * 1024;
 const WRITER_CHANNEL_CAPACITY: usize = 256;
@@ -739,6 +746,7 @@ fn tail_from_disk(
     } else {
         entries.truncate(limit);
     }
+    let byte_truncated = fit_reply_budget(&mut entries, after_seq.is_none(), TAIL_REPLY_BYTE_LIMIT);
 
     let first_seq = entries.first().map(|entry| entry.seq);
     let last_seq = entries.last().map(|entry| entry.seq);
@@ -746,7 +754,7 @@ fn tail_from_disk(
         if start > max_seq {
             return None;
         }
-        let upper = if after_seq.is_some() && entries.len() == limit {
+        let upper = if after_seq.is_some() && (entries.len() == limit || byte_truncated) {
             last_seq.unwrap_or(max_seq)
         } else {
             max_seq
@@ -760,6 +768,42 @@ fn tail_from_disk(
         last_seq,
         gap,
     })
+}
+
+/// Trims `entries` until their serialized size fits `budget`.
+///
+/// A latest-lines tail (`keep_newest`) drops the oldest entries, which then
+/// show up as a gap; a forward page drops the newest so the caller continues
+/// from the last returned sequence. At least one entry is always kept.
+fn fit_reply_budget(entries: &mut Vec<LogEntry>, keep_newest: bool, budget: usize) -> bool {
+    let sizes = entries
+        .iter()
+        .map(|entry| serde_json::to_vec(entry).map_or(0, |encoded| encoded.len() + 1))
+        .collect::<Vec<_>>();
+    let total: usize = sizes.iter().sum();
+    if total <= budget || entries.len() <= 1 {
+        return false;
+    }
+    let mut kept = 0_usize;
+    let mut used = 0_usize;
+    let order: Box<dyn Iterator<Item = &usize>> = if keep_newest {
+        Box::new(sizes.iter().rev())
+    } else {
+        Box::new(sizes.iter())
+    };
+    for size in order {
+        if kept > 0 && used + size > budget {
+            break;
+        }
+        used += size;
+        kept += 1;
+    }
+    if keep_newest {
+        entries.drain(..entries.len() - kept);
+    } else {
+        entries.truncate(kept);
+    }
+    true
 }
 
 fn insert_candidate(
@@ -1110,6 +1154,41 @@ mod tests {
                 last_missing_seq: 2,
             })
         );
+    }
+
+    #[test]
+    fn tail_reply_stays_under_the_byte_budget_for_coloured_lines() {
+        let root = TemporaryRoot::new();
+        let command_id = CommandId::new("command");
+        let run_id = RunId::new("run");
+        let directory = run_directory(&root.0, &command_id, &run_id);
+        fs::create_dir_all(&directory).expect("run directory should be created");
+        // ESC-heavy lines: every control byte becomes six bytes in JSON.
+        let line = "\u{1b}[31m\u{1b}[1m".repeat(40) + &"x".repeat(200);
+        let mut bytes = Vec::new();
+        for seq in 1..=3_000 {
+            serde_json::to_writer(&mut bytes, &entry(&run_id, seq, &line))
+                .expect("entry should serialize");
+            bytes.push(b'\n');
+        }
+        fs::write(directory.join("segment-000.ndjson"), bytes).expect("segment should be written");
+        write_manifest(&directory, 3_000).expect("manifest should be written");
+
+        let latest = tail_from_disk(directory.clone(), run_id.clone(), None, 2_000, None)
+            .expect("latest tail should succeed");
+        let encoded = serde_json::to_vec(&latest).expect("result should serialize");
+        assert!(encoded.len() <= TAIL_REPLY_BYTE_LIMIT + 1024, "{} bytes", encoded.len());
+        assert!(encoded.len() < console_proto::MAX_FRAME_BYTES);
+        assert_eq!(latest.last_seq, Some(3_000), "the newest lines are kept");
+        assert!(latest.gap.is_some(), "trimmed history is reported as a gap");
+
+        let forward = tail_from_disk(directory, run_id, Some(0), 5_000, None)
+            .expect("forward tail should succeed");
+        let encoded = serde_json::to_vec(&forward).expect("result should serialize");
+        assert!(encoded.len() < console_proto::MAX_FRAME_BYTES);
+        assert_eq!(forward.first_seq, Some(1), "a forward page keeps the oldest lines");
+        assert!(forward.entries.len() < 3_000);
+        assert!(forward.gap.is_none(), "the rest is a continuation, not a gap");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

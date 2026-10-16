@@ -255,7 +255,7 @@ pub(crate) async fn dispatch(
         }
         RpcMethod::SshHistoryList => {
             let params: ListTerminalHistoryParams = parse(params)?;
-            let items = manager
+            let mut items = manager
                 .history_list(
                     &params.host_id,
                     params.kind,
@@ -264,6 +264,7 @@ pub(crate) async fn dispatch(
                 )
                 .await
                 .map_err(map_error)?;
+            fit_history(&mut items, HISTORY_REPLY_BYTE_LIMIT);
             serialize(ListTerminalHistoryResult { items })
         }
         RpcMethod::SshHistoryRecord => {
@@ -388,5 +389,47 @@ pub(crate) fn map_error(error: SshError) -> RpcError {
             RpcError::new(ErrorCode::SshFailure, "credential store operation failed")
                 .with_data(json!({ "reason": error.to_string() }))
         }
+    }
+}
+
+/// Serialized budget for one `ssh.historyList` reply. Entries may each hold
+/// up to 8 KiB of pasted command, so a 400-row page could otherwise exceed the
+/// IPC frame. Rows arrive newest first; the oldest are dropped.
+const HISTORY_REPLY_BYTE_LIMIT: usize = console_proto::MAX_FRAME_BYTES / 2;
+
+fn fit_history(items: &mut Vec<console_proto::TerminalHistoryEntry>, budget: usize) {
+    let mut used = 0_usize;
+    let keep = items
+        .iter()
+        .take_while(|item| {
+            used += serde_json::to_vec(item).map_or(budget, |encoded| encoded.len()) + 1;
+            used <= budget
+        })
+        .count();
+    items.truncate(keep);
+}
+
+#[cfg(test)]
+mod history_budget_tests {
+    use console_proto::{HostId, TerminalHistoryEntry, TerminalHistoryKind, UtcTimestamp};
+
+    use super::*;
+
+    #[test]
+    fn history_pages_of_long_commands_fit_the_frame() {
+        let mut items: Vec<TerminalHistoryEntry> = (0..400)
+            .map(|index| TerminalHistoryEntry {
+                id: format!("entry-{index}"),
+                host_id: HostId::new("host"),
+                kind: TerminalHistoryKind::Command,
+                value: format!("echo {index} {}", "x".repeat(8_000)),
+                used_at: UtcTimestamp::new("2026-10-16T07:00:00Z"),
+                use_count: 1,
+            })
+            .collect();
+        fit_history(&mut items, HISTORY_REPLY_BYTE_LIMIT);
+        assert!(!items.is_empty() && items.len() < 400);
+        assert_eq!(items[0].id, "entry-0", "newest rows are kept");
+        assert!(serde_json::to_vec(&items).unwrap().len() <= HISTORY_REPLY_BYTE_LIMIT);
     }
 }

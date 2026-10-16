@@ -37,9 +37,9 @@ impl RuntimeFileGuard {
             fs::set_permissions(&temporary_path, fs::Permissions::from_mode(0o600))?;
         }
 
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
+        // rename replaces an existing record on every platform (MoveFileEx with
+        // REPLACE_EXISTING on Windows). Removing it first left a window in which
+        // a connecting GUI found no runtime file and reported the daemon missing.
         fs::rename(&temporary_path, path)?;
 
         Ok(Self {

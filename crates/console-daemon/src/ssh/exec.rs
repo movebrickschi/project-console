@@ -40,6 +40,9 @@ impl ExecOutput {
     }
 }
 
+/// Most output one exec may return; anything larger is reported as an error.
+const MAX_EXEC_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+
 /// Quotes a value for POSIX `sh` single quotes.
 pub(crate) fn posix_single_quote(value: &str) -> String {
     let mut quoted = String::from("'");
@@ -88,7 +91,10 @@ async fn exec_inner(
 
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let mut status = 0_u32;
+    // A command killed by a signal (or a server that never reports a status)
+    // sends no ExitStatus. Defaulting to 0 read that as success; 255 is what
+    // OpenSSH's own client reports in the same situation.
+    let mut status = 255_u32;
     loop {
         match channel.wait().await {
             Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
@@ -98,8 +104,14 @@ async fn exec_inner(
             Some(ChannelMsg::Close) | None => break,
             Some(_) => {}
         }
-        if stdout.len() + stderr.len() > 2 * 1024 * 1024 {
-            break;
+        if stdout.len() + stderr.len() > MAX_EXEC_OUTPUT_BYTES {
+            // Handing back a cut-off result would let callers parse half a
+            // listing (or treat a truncated file as whole) without knowing.
+            let _ = channel.close().await;
+            return Err(format!(
+                "remote command output exceeded {} MiB",
+                MAX_EXEC_OUTPUT_BYTES / (1024 * 1024)
+            ));
         }
     }
     Ok(ExecOutput {

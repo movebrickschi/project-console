@@ -667,7 +667,9 @@ if [ ! -d "$proc" ]; then
 fi
 cmd=""
 if [ -r "$proc/cmdline" ]; then
-  cmd=$(tr '\0' ' ' < "$proc/cmdline")
+  # Newlines in an argument would otherwise start fake `LOG`/`E gone`
+  # records in this line-oriented reply.
+  cmd=$(tr '\0\n\r' '   ' < "$proc/cmdline")
   printf 'CMD %s\n' "$cmd"
 fi
 if [ -r "$proc/comm" ]; then
