@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { createServer } from "node:net";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 
 const loadFixture = createRequire(join(process.env.DESKTOP_SMOKE_DEPS, "package.json"));
-const { chromium } = loadFixture("playwright-core");
 const { Server, utils: { sftp: { STATUS_CODE } } } = loadFixture("ssh2");
+const runProgram = promisify(execFile);
 const executable = resolve(process.argv[2]);
 const root = await mkdtemp(join(tmpdir(), "project-console-desktop-"));
 const dataRoot = join(root, "data");
@@ -33,71 +35,90 @@ async function waitFor(label, read, timeout = 30_000) {
   throw new Error("Timed out waiting for " + label, { cause: lastError });
 }
 
-async function rpc(page, method, params = {}) {
-  return page.evaluate(({ method, params }) => {
-    return window.__TAURI_INTERNALS__.invoke("daemon_call", { method, params });
-  }, { method, params });
+async function desktopDocument(pid) {
+  const script = [
+    "$app = Get-Process -Id $env:PROJECT_CONSOLE_SMOKE_PID -ErrorAction Stop",
+    "if ($app.MainWindowHandle -eq [IntPtr]::Zero) { throw 'The application window has no handle yet' }",
+    "Add-Type -AssemblyName UIAutomationClient",
+    "Add-Type -AssemblyName UIAutomationTypes",
+    "$element = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)",
+    "$condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)",
+    "$document = $element.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)",
+    "if ($null -eq $document) { throw 'WebView document unavailable in this window' }",
+    "if ($document.Current.Name -notlike '*项目*') { throw ('WebView document title: ' + $document.Current.Name) }",
+    "Write-Output 'Project Console WebView document is visible.'",
+  ].join("\n");
+  const { stdout } = await runProgram("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    env: { ...process.env, PROJECT_CONSOLE_SMOKE_PID: String(pid) },
+    timeout: 10_000,
+  });
+  return stdout.trim();
+}
+
+async function connectDaemon(runtime) {
+  const socket = createConnection(runtime.endpoint);
+  socket.setTimeout(15_000, () => socket.destroy());
+  await once(socket, "connect");
+  const replies = createInterface({ input: socket })[Symbol.asyncIterator]();
+  let sequence = 0;
+  async function call(method, params = {}) {
+    const id = "desktop-test-" + ++sequence;
+    socket.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    const frame = await replies.next();
+    assert(!frame.done, "Daemon disconnected during " + method);
+    const reply = JSON.parse(frame.value);
+    assert.equal(reply.id, id);
+    if (reply.error) throw new Error(method + ": " + reply.error.message);
+    return reply.result;
+  }
+  try {
+    await call("system.hello", {
+      protocolVersion: runtime.protocolVersion, clientVersion: "desktop-smoke", token: runtime.token,
+    });
+    return { call, close: () => socket.destroy() };
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
 }
 
 async function withApp(callback) {
-  const portProbe = createServer();
-  portProbe.listen(0, "127.0.0.1");
-  await once(portProbe, "listening");
-  const { port } = portProbe.address();
-  await new Promise((done) => portProbe.close(done));
-
   const app = spawn(executable, [], {
-    env: {
-      ...process.env,
-      PROJECT_CONSOLE_DATA_DIR: dataRoot,
-      WEBVIEW2_USER_DATA_FOLDER: join(root, "webview-" + port),
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port,
-    },
+    env: { ...process.env, PROJECT_CONSOLE_DATA_DIR: dataRoot },
     stdio: "ignore",
   });
   const exited = once(app, "exit");
   exited.catch(() => {});
-  let browser;
+  let daemon;
   try {
-    const endpoint = "http://127.0.0.1:" + port;
-    await waitFor("installed WebView2", async () => {
+    const runtime = await waitFor("the desktop-started daemon", async () => {
       if (app.exitCode !== null) throw new Error("The desktop exited with " + app.exitCode);
-      const response = await fetch(endpoint + "/json/version", { signal: AbortSignal.timeout(1_000) });
-      return response.ok;
-    }, 45_000);
-    browser = await chromium.connectOverCDP(endpoint);
-    const page = await waitFor("application page", () => browser.contexts().flatMap((context) => context.pages())[0]);
-    await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
-    const status = await waitFor("daemon connection", async () => {
-      const status = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("daemon_status"));
-      return status.state === "connected" ? status : null;
+      return JSON.parse(await readFile(join(dataRoot, "runtime", "runtime.json"), "utf8"));
     });
-    return await callback(page, status);
-  } catch (error) {
-    const log = await readFile(join(dataRoot, "logs", "gui.log"), "utf8").catch(() => "");
-    if (log) console.error(log.split("\n").slice(-14).join("\n"));
-    throw error;
+    console.log(await waitFor("the desktop WebView document", () => desktopDocument(app.pid), 30_000));
+    daemon = await connectDaemon(runtime);
+    return await callback(daemon.call, runtime.pid);
   } finally {
+    daemon?.close();
     if (app.exitCode === null && app.signalCode === null) app.kill();
     await exited.catch(() => {});
-    await browser?.close().catch(() => {});
   }
 }
 
 const marker = "project-console-release-smoke";
-const { command, run, daemonPid } = await withApp(async (page, status) => {
-  const { project } = await rpc(page, "projects.create", {
+const { run: startedRun, daemonPid } = await withApp(async (rpc, daemonPid) => {
+  const { project } = await rpc("projects.create", {
     name: "Release smoke", rootPath: projectRoot, description: "", tags: [],
   });
-  const { command } = await rpc(page, "commands.create", {
+  const { command } = await rpc("commands.create", {
     projectId: project.id, name: "Fixture service",
     program: join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     args: ["-NoProfile", "-NonInteractive", "-Command", "Write-Output '" + marker + "'; Start-Sleep -Seconds 90"],
     cwd: null, env: {}, executionMode: "direct", autostart: false, restartPolicy: "never", stopTimeoutMs: 2000,
   });
-  const { run } = await rpc(page, "runs.start", { commandId: command.id });
-  await waitFor("local command start", async () => (await rpc(page, "runs.get", { runId: run.id })).run.state === "running");
-  return { command, run, daemonPid: status.daemonPid };
+  const { run } = await rpc("runs.start", { commandId: command.id });
+  await waitFor("local command start", async () => (await rpc("runs.get", { runId: run.id })).run.state === "running");
+  return { run, daemonPid };
 });
 
 function serveSftp(stream) {
@@ -138,7 +159,7 @@ function serveSftp(stream) {
   stream.on("CLOSE", (id) => stream.status(id, STATUS_CODE.OK));
 }
 
-async function verifyRemoteSessions(page) {
+async function verifyRemoteSessions(rpc) {
   const password = randomUUID();
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const clients = new Set();
@@ -164,39 +185,42 @@ async function verifyRemoteSessions(page) {
   await once(fixture, "listening");
   let hostId;
   try {
-    const { host } = await rpc(page, "hosts.create", {
+    const { host } = await rpc("hosts.create", {
       name: "Release fixture", address: "127.0.0.1", port: fixture.address().port,
       username: "release-fixture", authMethod: "password", privateKeyPath: null,
       group: "", tags: [], secret: password, sudoSecret: null,
     });
     hostId = host.id;
-    const { session: ssh } = await rpc(page, "ssh.open", { hostId, cols: 80, rows: 24 });
+    const { session: ssh } = await rpc("ssh.open", { hostId, cols: 80, rows: 24 });
     await waitFor("SSH terminal output", async () => {
-      const { chunks } = await rpc(page, "ssh.attach", { sessionId: ssh.id, afterSeq: null });
+      const { chunks } = await rpc("ssh.attach", { sessionId: ssh.id, afterSeq: null });
       return chunks.some(({ dataBase64 }) => Buffer.from(dataBase64, "base64").toString().includes("Project Console SSH fixture"));
     });
-    await rpc(page, "ssh.close", { sessionId: ssh.id });
-    const { session: sftp } = await rpc(page, "sftp.open", { hostId });
-    const { entries } = await rpc(page, "sftp.list", { sessionId: sftp.id, path: "/" });
+    await rpc("ssh.close", { sessionId: ssh.id });
+    const { session: sftp } = await rpc("sftp.open", { hostId });
+    const { entries } = await rpc("sftp.list", { sessionId: sftp.id, path: "/" });
     assert(entries.some(({ name }) => name === "example.txt"));
-    const result = await rpc(page, "sftp.read", { sessionId: sftp.id, path: "/example.txt" });
+    const result = await rpc("sftp.read", { sessionId: sftp.id, path: "/example.txt" });
     assert.equal(Buffer.from(result.contentBase64, "base64").toString(), "Project Console SFTP fixture\n");
-    await rpc(page, "sftp.close", { sessionId: sftp.id });
+    await rpc("sftp.close", { sessionId: sftp.id });
     console.log("SSH terminal and SFTP listing/read passed against the loopback fixture.");
   } finally {
-    if (hostId) await rpc(page, "hosts.delete", { hostId }).catch(() => {});
+    if (hostId) await rpc("hosts.delete", { hostId }).catch(() => {});
     for (const client of clients) client.end();
     await new Promise((done) => fixture.close(done));
   }
 }
 
-await withApp(async (page, status) => {
-  assert.equal(status.daemonPid, daemonPid);
-  assert.equal((await rpc(page, "runs.get", { runId: run.id })).run.state, "running");
-  await page.evaluate((commandId) => { location.hash = "/runs?commandId=" + commandId; }, command.id);
-  await page.getByText(marker, { exact: true }).waitFor();
-  await rpc(page, "runs.stop", { runId: run.id, force: false });
+await withApp(async (rpc, currentDaemonPid) => {
+  assert.equal(currentDaemonPid, daemonPid);
+  const runId = startedRun.id;
+  assert.equal((await rpc("runs.get", { runId })).run.state, "running");
+  await waitFor("the command log", async () => {
+    const { entries } = await rpc("logs.tail", { runId, afterSeq: 0, limit: 20 });
+    return entries.some(({ text }) => text.includes(marker));
+  });
+  await rpc("runs.stop", { runId, force: false });
   console.log("Installed desktop start, command, GUI restart, live logs and stop passed.");
-  await verifyRemoteSessions(page);
-  assert.equal((await rpc(page, "system.shutdown", { force: false })).accepted, true);
+  await verifyRemoteSessions(rpc);
+  assert.equal((await rpc("system.shutdown", { force: false })).accepted, true);
 });

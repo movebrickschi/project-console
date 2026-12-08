@@ -108,7 +108,7 @@ jobs:
         shell: pwsh
         run: |
           $deps = Join-Path $env:RUNNER_TEMP 'project-console-test-deps'
-          npm install --prefix $deps --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright-core@1.59.1 ssh2@1.17.0
+          npm install --prefix $deps --no-save --package-lock=false --ignore-scripts --no-audit --no-fund ssh2@1.17.0
 
       - name: Verify the installed Windows desktop
         shell: pwsh
@@ -127,8 +127,7 @@ jobs:
           if ($setup.ExitCode -ne 0) {
             throw "Installer exited with $($setup.ExitCode)"
           }
-          # WebView2 ignores debugging flags from the environment when its
-          # host is elevated. Use the runner user's limited interactive token.
+          # UI Automation needs the desktop in the runner user's interactive session.
           $config = @{
             node = (Get-Command node.exe).Source
             script = (Resolve-Path scripts/windows-desktop-smoke.mjs).Path
