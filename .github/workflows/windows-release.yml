@@ -127,5 +127,48 @@ jobs:
           if ($setup.ExitCode -ne 0) {
             throw "Installer exited with $($setup.ExitCode)"
           }
-          $env:DESKTOP_SMOKE_DEPS = Join-Path $env:RUNNER_TEMP 'project-console-test-deps'
-          node scripts/windows-desktop-smoke.mjs (Join-Path $installDir 'project-console.exe')
+          # WebView2 ignores debugging flags from the environment when its
+          # host is elevated. Use the runner user's limited interactive token.
+          $config = @{
+            node = (Get-Command node.exe).Source
+            script = (Resolve-Path scripts/windows-desktop-smoke.mjs).Path
+            executable = Join-Path $installDir 'project-console.exe'
+            dependencies = Join-Path $env:RUNNER_TEMP 'project-console-test-deps'
+            log = Join-Path $env:RUNNER_TEMP 'project-console-desktop.log'
+            result = Join-Path $env:RUNNER_TEMP 'project-console-desktop.result'
+          }
+          $configPath = Join-Path $env:RUNNER_TEMP 'project-console-desktop.json'
+          $config | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding utf8
+          $launcher = Join-Path $env:RUNNER_TEMP 'project-console-desktop.ps1'
+          @'
+          param([string]$ConfigPath)
+          $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+          $env:DESKTOP_SMOKE_DEPS = $config.dependencies
+          & $config.node $config.script $config.executable *> $config.log
+          $LASTEXITCODE | Set-Content -LiteralPath $config.result
+          '@ | Set-Content -LiteralPath $launcher -Encoding utf8
+
+          $task = 'ProjectConsoleDesktopSmoke'
+          $powerShell = (Get-Process -Id $PID).Path
+          $action = New-ScheduledTaskAction -Execute $powerShell -Argument "-NoProfile -NonInteractive -File `"$launcher`" `"$configPath`""
+          $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+          Register-ScheduledTask -TaskName $task -Action $action -Principal $principal | Out-Null
+          try {
+            Start-ScheduledTask -TaskName $task
+            $deadline = (Get-Date).AddMinutes(4)
+            while (-not (Test-Path -LiteralPath $config.result) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Seconds 1
+            }
+            if (Test-Path -LiteralPath $config.log) {
+              Get-Content -LiteralPath $config.log
+            }
+            if (-not (Test-Path -LiteralPath $config.result)) {
+              Get-ScheduledTaskInfo -TaskName $task
+              throw "The interactive desktop test did not report a result"
+            }
+            if ([int](Get-Content -LiteralPath $config.result -Raw) -ne 0) {
+              throw "The interactive desktop test failed"
+            }
+          } finally {
+            Unregister-ScheduledTask -TaskName $task -Confirm:$false
+          }

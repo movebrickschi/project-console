@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -46,24 +46,25 @@ async function withApp(callback) {
   const { port } = portProbe.address();
   await new Promise((done) => portProbe.close(done));
 
-  const process = spawn(executable, [], {
+  const app = spawn(executable, [], {
     env: {
-      ...globalThis.process.env,
+      ...process.env,
       PROJECT_CONSOLE_DATA_DIR: dataRoot,
       WEBVIEW2_USER_DATA_FOLDER: join(root, "webview-" + port),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port,
     },
     stdio: "ignore",
   });
-  const exited = once(process, "exit");
+  const exited = once(app, "exit");
   exited.catch(() => {});
   let browser;
   try {
     const endpoint = "http://127.0.0.1:" + port;
     await waitFor("installed WebView2", async () => {
+      if (app.exitCode !== null) throw new Error("The desktop exited with " + app.exitCode);
       const response = await fetch(endpoint + "/json/version", { signal: AbortSignal.timeout(1_000) });
       return response.ok;
-    });
+    }, 45_000);
     browser = await chromium.connectOverCDP(endpoint);
     const page = await waitFor("application page", () => browser.contexts().flatMap((context) => context.pages())[0]);
     await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
@@ -72,8 +73,12 @@ async function withApp(callback) {
       return status.state === "connected" ? status : null;
     });
     return await callback(page, status);
+  } catch (error) {
+    const log = await readFile(join(dataRoot, "logs", "gui.log"), "utf8").catch(() => "");
+    if (log) console.error(log.split("\n").slice(-14).join("\n"));
+    throw error;
   } finally {
-    if (process.exitCode === null && process.signalCode === null) process.kill();
+    if (app.exitCode === null && app.signalCode === null) app.kill();
     await exited.catch(() => {});
     await browser?.close().catch(() => {});
   }
