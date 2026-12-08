@@ -15,9 +15,9 @@ use std::{
 
 use console_proto::{
     DomainEvent, EVENT_NOTIFICATION_METHOD, ErrorCode, EventNotification, EventTopic,
-    JsonRpcNotification, JsonRpcResponse, LogBatch, LogEntry, LogGap, MAX_LOG_BATCH_ENTRIES, RunId, ShellDataChunk,
-    RpcError, ShellGap, ShellSessionId, SshDataChunk, SshGap, SshSessionId, SubscribeParams,
-    SubscriptionId,
+    JsonRpcNotification, JsonRpcResponse, LogBatch, LogEntry, LogGap, MAX_LOG_BATCH_ENTRIES,
+    RpcError, RunId, ShellDataChunk, ShellGap, ShellSessionId, SshDataChunk, SshGap, SshSessionId,
+    SubscribeParams, SubscriptionId,
 };
 use serde_json::{Value, json};
 use tokio::{

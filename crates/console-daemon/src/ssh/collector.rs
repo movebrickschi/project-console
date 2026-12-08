@@ -256,8 +256,7 @@ fn describe_runtime_failure(rest: &str) -> Option<String> {
         || lowered.contains("no password was provided")
     {
         format!("{runtime} refused the login user and {SUDO_REJECTED_NOTICE}")
-    } else if lowered.contains("not in the sudoers") || lowered.contains("not allowed to execute")
-    {
+    } else if lowered.contains("not in the sudoers") || lowered.contains("not allowed to execute") {
         format!("{runtime} refused the login user, who is not allowed to run it through sudo")
     } else if lowered.contains("a password is required") {
         format!(
@@ -1070,11 +1069,19 @@ P 1 0 root 1.5 0.2 4096 Ss systemd
             notice("sudo: a password is required")
         );
         // The stored one was wrong.
-        let rejected = notice("Sorry, try again.  sudo: no password was provided  sudo: 1 incorrect password attempt");
-        assert!(rejected.contains("rejected the stored sudo password"), "{rejected}");
+        let rejected = notice(
+            "Sorry, try again.  sudo: no password was provided  sudo: 1 incorrect password attempt",
+        );
+        assert!(
+            rejected.contains("rejected the stored sudo password"),
+            "{rejected}"
+        );
         // The login user may not sudo at all.
         let barred = notice("deploy is not in the sudoers file.  This incident will be reported.");
-        assert!(barred.contains("not allowed to run it through sudo"), "{barred}");
+        assert!(
+            barred.contains("not allowed to run it through sudo"),
+            "{barred}"
+        );
         // sudo wants a terminal the exec channel does not have.
         let tty = notice("sudo: sorry, you must have a tty to run sudo");
         assert!(tty.contains("requiretty"), "{tty}");
@@ -1095,7 +1102,10 @@ P 1 0 root 1.5 0.2 4096 Ss systemd
         assert!(helper < listing, "{script}");
 
         let with_password = posix_processes_script(Some("s3cret"));
-        assert!(with_password.contains("PC_SUDO_PW='s3cret'"), "{with_password}");
+        assert!(
+            with_password.contains("PC_SUDO_PW='s3cret'"),
+            "{with_password}"
+        );
         assert!(with_password.contains("sudo -S -p ''"), "{with_password}");
         assert_parses(
             "processes.sh",

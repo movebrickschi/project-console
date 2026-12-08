@@ -186,8 +186,14 @@ fn paths_equal(left: &Path, right: &Path) -> bool {
 fn is_under_dir(path: &Path, dir: &Path) -> bool {
     #[cfg(windows)]
     {
-        let path_text = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
-        let mut dir_text = dir.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+        let path_text = path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .replace('/', "\\");
+        let mut dir_text = dir
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .replace('/', "\\");
         if path_text == dir_text {
             return true;
         }

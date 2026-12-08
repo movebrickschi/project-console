@@ -266,7 +266,10 @@ async fn attach_pages_stay_under_the_frame_limit_after_a_flood() {
         if attached.session.state == SshSessionState::Connected && text.contains('>') {
             break;
         }
-        assert!(Instant::now() < deadline, "shell never showed a prompt: {text:?}");
+        assert!(
+            Instant::now() < deadline,
+            "shell never showed a prompt: {text:?}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
@@ -347,8 +350,13 @@ async fn attach_pages_stay_under_the_frame_limit_after_a_flood() {
             attached.more
         );
         assert!(encoded < console_proto::MAX_FRAME_BYTES);
-        let chunk_bytes = serde_json::to_vec(&attached.chunks).expect("serialize").len();
-        assert!(chunk_bytes <= console_proto::MAX_FRAME_BYTES / 2, "chunk budget: {chunk_bytes}");
+        let chunk_bytes = serde_json::to_vec(&attached.chunks)
+            .expect("serialize")
+            .len();
+        assert!(
+            chunk_bytes <= console_proto::MAX_FRAME_BYTES / 2,
+            "chunk budget: {chunk_bytes}"
+        );
         max_chunks = max_chunks.max(attached.chunks.len());
         pages += 1;
         if let Some(last) = attached.chunks.last() {

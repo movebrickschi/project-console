@@ -220,7 +220,10 @@ mod attach_page_tests {
             let (page, more) = buffer.chunks_after(after, limit);
             pages += 1;
             let encoded = serde_json::to_vec(&page).unwrap().len();
-            assert!(encoded <= limit, "page {pages} serialized to {encoded} bytes");
+            assert!(
+                encoded <= limit,
+                "page {pages} serialized to {encoded} bytes"
+            );
             for chunk in &page {
                 assert_eq!(chunk.seq, next_expected, "pages must be contiguous");
                 next_expected += 1;

@@ -10,6 +10,7 @@ use std::{
 
 use thiserror::Error;
 
+#[cfg(windows)]
 const DATA_DIRECTORY_NAME: &str = "ProjectConsole";
 
 /// Errors raised while discovering or preparing application directories.

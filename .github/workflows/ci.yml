@@ -10,6 +10,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -36,7 +39,7 @@ jobs:
       - name: Install Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
@@ -45,27 +48,22 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Build frontend
+        run: pnpm build
+
+      # Tauri's build script needs the sidecar. The Rust integration tests also
+      # require the daemon and fixture binaries from this checkout.
+      - name: Prepare daemon sidecar
+        run: pnpm sidecar:prepare
+
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Check generated protocol bindings
         run: pnpm protocol:check
 
-      # The integration tests refuse to run against a daemon binary older than
-      # its sources, so build it before they look for it.
-      - name: Build daemon
-        run: cargo build -p console-daemon
-
       - name: Test Rust
         run: cargo test --workspace
 
-      - name: Typecheck frontend
-        run: pnpm typecheck
-
       - name: Test frontend
-        run: pnpm test
-
-      # Runs vue-tsc again on the way in; kept as the documented command so CI
-      # and the README stay the same thing.
-      - name: Build frontend
-        run: pnpm build
+        run: pnpm test --maxWorkers=4

@@ -11,8 +11,8 @@
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -108,7 +108,10 @@ pub(crate) enum SftpError {
     #[error("remote file operation failed: {0}")]
     Remote(String),
     #[error("{message}")]
-    Validation { field: &'static str, message: String },
+    Validation {
+        field: &'static str,
+        message: String,
+    },
     #[error("local file operation failed: {0}")]
     Local(String),
     #[error("the file exceeds the in-app edit limit")]
@@ -454,7 +457,9 @@ impl SftpSessionManager {
             link.sftp
                 .create_dir(target.clone())
                 .await
-                .map_err(|error| SftpError::Remote(format!("creating directory {target}: {error}")))?;
+                .map_err(|error| {
+                    SftpError::Remote(format!("creating directory {target}: {error}"))
+                })?;
             return Ok(());
         }
         match link.sftp.try_exists(target.clone()).await {
@@ -1614,7 +1619,10 @@ mod tests {
         assert_eq!(entries[0].name, "session-cache-000000.json");
 
         let mut small = entries[..3].to_vec();
-        assert_eq!(super::fit_listing(&mut small, super::LISTING_REPLY_BYTE_LIMIT), 0);
+        assert_eq!(
+            super::fit_listing(&mut small, super::LISTING_REPLY_BYTE_LIMIT),
+            0
+        );
         assert_eq!(small.len(), 3);
     }
 

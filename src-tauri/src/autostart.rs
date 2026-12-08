@@ -4,9 +4,12 @@
 //! the sidecar itself, and unlike the console-subsystem daemon it opens no
 //! console window at login.
 
-use std::{env, path::PathBuf};
+use std::env;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 use serde::Serialize;
+#[cfg(windows)]
 use tracing::debug;
 
 /// Passed by the login entry so the app comes up in the tray. Logging in is a
@@ -35,6 +38,7 @@ pub struct AutostartError {
 }
 
 impl AutostartError {
+    #[cfg(windows)]
     fn failed(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -51,6 +55,7 @@ impl AutostartError {
     }
 }
 
+#[cfg(windows)]
 fn executable() -> Result<PathBuf, AutostartError> {
     env::current_exe()
         .map_err(|error| AutostartError::failed(format!("无法定位当前程序路径：{error}")))

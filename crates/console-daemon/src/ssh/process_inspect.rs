@@ -1353,9 +1353,9 @@ mod tests {
 
     use super::super::elevate::sh_check::assert_parses;
     use super::{
-        SUDO_REJECTED_MARKER, container_action_script, container_inspect_script,
-        decode_proc_local, inspect_script, parse_container_inspect, parse_inspect, reload_script,
-        restart_script, stop_script, tail_script, validate_log_target,
+        SUDO_REJECTED_MARKER, container_action_script, container_inspect_script, decode_proc_local,
+        inspect_script, parse_container_inspect, parse_inspect, reload_script, restart_script,
+        stop_script, tail_script, validate_log_target,
     };
     use console_proto::HostLogSource;
 
@@ -1605,7 +1605,10 @@ mod tests {
         );
 
         let with_password = container_action_script("stop", "0123456789ab", Some("pw d"));
-        assert!(with_password.contains("PC_SUDO_PW='pw d'"), "{with_password}");
+        assert!(
+            with_password.contains("PC_SUDO_PW='pw d'"),
+            "{with_password}"
+        );
         assert!(
             with_password.contains("printf '%s\\n' \"$PC_SUDO_PW\" | LC_ALL=C sudo -S -p ''"),
             "{with_password}"
@@ -1618,7 +1621,10 @@ mod tests {
             reload_script(7, Some("pw")),
         ] {
             let helper = script.find("ctr() {").expect("helper");
-            let first_call = script.find("ctr docker").or_else(|| script.find("ctr systemctl")).expect("call");
+            let first_call = script
+                .find("ctr docker")
+                .or_else(|| script.find("ctr systemctl"))
+                .expect("call");
             assert!(helper < first_call, "{script}");
         }
     }
@@ -1633,11 +1639,26 @@ mod tests {
             ("restart.sh", restart_script(7, sudo)),
             ("stop.sh", stop_script(7, sudo)),
             ("reload.sh", reload_script(7, sudo)),
-            ("container-inspect.sh", container_inspect_script("0123456789ab", sudo)),
-            ("container-restart.sh", container_action_script("restart", "0123456789ab", sudo)),
-            ("tail-file.sh", tail_script(HostLogSource::File, "/var/log/it's.log", 50, sudo)),
-            ("tail-journal.sh", tail_script(HostLogSource::Journal, "nginx.service", 50, sudo)),
-            ("tail-container.sh", tail_script(HostLogSource::Container, "0123456789ab", 50, sudo)),
+            (
+                "container-inspect.sh",
+                container_inspect_script("0123456789ab", sudo),
+            ),
+            (
+                "container-restart.sh",
+                container_action_script("restart", "0123456789ab", sudo),
+            ),
+            (
+                "tail-file.sh",
+                tail_script(HostLogSource::File, "/var/log/it's.log", 50, sudo),
+            ),
+            (
+                "tail-journal.sh",
+                tail_script(HostLogSource::Journal, "nginx.service", 50, sudo),
+            ),
+            (
+                "tail-container.sh",
+                tail_script(HostLogSource::Container, "0123456789ab", 50, sudo),
+            ),
             ("inspect-plain.sh", inspect_script(7, None)),
         ] {
             assert_parses(name, &script);
@@ -1666,11 +1687,20 @@ mod tests {
         assert!(journal.contains("journalctl -u"), "{journal}");
         assert!(journal.contains("'tuned.service'"), "{journal}");
         let container = tail_script(HostLogSource::Container, "eb802232440d", 20, None);
-        assert!(container.contains("ctr_logs docker logs --tail 20"), "{container}");
-        assert!(container.contains("ctr_logs podman logs --tail 20"), "{container}");
+        assert!(
+            container.contains("ctr_logs docker logs --tail 20"),
+            "{container}"
+        );
+        assert!(
+            container.contains("ctr_logs podman logs --tail 20"),
+            "{container}"
+        );
         // The container's stderr stream is part of its log, so both attempts
         // merge the streams; a refusal is never shown as if it were a log line.
-        assert!(container.contains("out=$(\"$@\" </dev/null 2>&1)"), "{container}");
+        assert!(
+            container.contains("out=$(\"$@\" </dev/null 2>&1)"),
+            "{container}"
+        );
         assert!(container.contains(SUDO_REJECTED_MARKER), "{container}");
     }
 

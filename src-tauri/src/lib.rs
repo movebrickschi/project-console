@@ -9,8 +9,8 @@
 mod autostart;
 mod daemon;
 mod local_file;
-mod path_allowlist;
 mod locate;
+mod path_allowlist;
 mod tray;
 
 use std::{

@@ -87,7 +87,11 @@ impl HostSecretStore {
     }
 
     /// Removes the stored secret; missing entries are not an error.
-    pub(crate) async fn delete(&self, host_id: &HostId, kind: SecretKind) -> Result<(), SecretError> {
+    pub(crate) async fn delete(
+        &self,
+        host_id: &HostId,
+        kind: SecretKind,
+    ) -> Result<(), SecretError> {
         let host_id = host_id.clone();
         tokio::task::spawn_blocking(move || {
             match Self::entry(&host_id, kind)?.delete_credential() {

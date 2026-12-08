@@ -130,8 +130,10 @@ mod tests {
         let output = ExecOutput {
             status: 1,
             stdout: Vec::new(),
-            stderr: format!("Sorry, try again.\n{SUDO_REJECTED_MARKER}\nsudo: 1 incorrect password attempt\n")
-                .into_bytes(),
+            stderr: format!(
+                "Sorry, try again.\n{SUDO_REJECTED_MARKER}\nsudo: 1 incorrect password attempt\n"
+            )
+            .into_bytes(),
         };
         assert!(output.sudo_rejected());
         assert_eq!(

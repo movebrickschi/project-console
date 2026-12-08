@@ -1177,7 +1177,11 @@ mod tests {
         let latest = tail_from_disk(directory.clone(), run_id.clone(), None, 2_000, None)
             .expect("latest tail should succeed");
         let encoded = serde_json::to_vec(&latest).expect("result should serialize");
-        assert!(encoded.len() <= TAIL_REPLY_BYTE_LIMIT + 1024, "{} bytes", encoded.len());
+        assert!(
+            encoded.len() <= TAIL_REPLY_BYTE_LIMIT + 1024,
+            "{} bytes",
+            encoded.len()
+        );
         assert!(encoded.len() < console_proto::MAX_FRAME_BYTES);
         assert_eq!(latest.last_seq, Some(3_000), "the newest lines are kept");
         assert!(latest.gap.is_some(), "trimmed history is reported as a gap");
@@ -1186,9 +1190,16 @@ mod tests {
             .expect("forward tail should succeed");
         let encoded = serde_json::to_vec(&forward).expect("result should serialize");
         assert!(encoded.len() < console_proto::MAX_FRAME_BYTES);
-        assert_eq!(forward.first_seq, Some(1), "a forward page keeps the oldest lines");
+        assert_eq!(
+            forward.first_seq,
+            Some(1),
+            "a forward page keeps the oldest lines"
+        );
         assert!(forward.entries.len() < 3_000);
-        assert!(forward.gap.is_none(), "the rest is a continuation, not a gap");
+        assert!(
+            forward.gap.is_none(),
+            "the rest is a continuation, not a gap"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

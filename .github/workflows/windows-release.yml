@@ -1,0 +1,78 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/windows-release.yml
+      - scripts/accept-smoke.ps1
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-installer
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Windows installer
+        run: pnpm tauri:build
+
+      - name: Install and verify packaged daemon
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath release -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected one NSIS installer, found $($installers.Count)"
+          }
+
+          $installer = $installers[0]
+          $installDir = Join-Path $env:RUNNER_TEMP 'project-console-installed'
+          $installerArgs = @('/S', "/D=$installDir")
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList $installerArgs -Wait -PassThru
+          if ($setup.ExitCode -ne 0) {
+            throw "NSIS installer exited with $($setup.ExitCode)"
+          }
+
+          $gui = Join-Path $installDir 'project-console.exe'
+          $daemon = Join-Path $installDir 'project-console-daemon.exe'
+          if (-not (Test-Path -LiteralPath $gui -PathType Leaf)) {
+            throw 'The desktop executable is missing from the installation'
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir 'LICENSE') -PathType Leaf)) {
+            throw 'The project license is missing from the installation'
+          }
+          ./scripts/accept-smoke.ps1 -DaemonPath $daemon
+
+          $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          $artifactDir = New-Item -Path release/windows-x64 -ItemType Directory -Force
+          $name = "project-console-$version-windows-x64-setup.exe"
+          $package = Join-Path $artifactDir.FullName $name
+          Copy-Item -LiteralPath $installer.FullName -Destination $package
+          $sha256 = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha256  $name" | Set-Content -LiteralPath (Join-Path $artifactDir.FullName 'SHA256SUMS.txt') -Encoding ascii
+          Copy-Item -LiteralPath LICENSE -Destination $artifactDir.FullName
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: project-console-windows-x64
+          path: release/windows-x64/
+          if-no-files-found: error
