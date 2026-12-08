@@ -197,13 +197,21 @@ async function verifyRemoteSessions(rpc) {
       return chunks.some(({ dataBase64 }) => Buffer.from(dataBase64, "base64").toString().includes("Project Console SSH fixture"));
     });
     await rpc("ssh.close", { sessionId: ssh.id });
+    console.log("SSH terminal output passed against the loopback fixture.");
+
     const { session: sftp } = await rpc("sftp.open", { hostId });
+    await waitFor("the SFTP session to connect", async () => {
+      const { items } = await rpc("sftp.sessions");
+      const current = items.find(({ id }) => id === sftp.id);
+      if (current?.state === "failed") throw new Error(current.error ?? "SFTP connection failed");
+      return current?.state === "connected";
+    });
     const { entries } = await rpc("sftp.list", { sessionId: sftp.id, path: "/" });
     assert(entries.some(({ name }) => name === "example.txt"));
     const result = await rpc("sftp.read", { sessionId: sftp.id, path: "/example.txt" });
     assert.equal(Buffer.from(result.contentBase64, "base64").toString(), "Project Console SFTP fixture\n");
     await rpc("sftp.close", { sessionId: sftp.id });
-    console.log("SSH terminal and SFTP listing/read passed against the loopback fixture.");
+    console.log("SFTP listing and file read passed against the loopback fixture.");
   } finally {
     if (hostId) await rpc("hosts.delete", { hostId }).catch(() => {});
     for (const client of clients) client.end();
