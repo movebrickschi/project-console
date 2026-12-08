@@ -63,7 +63,7 @@ jobs:
         run: pnpm protocol:check
 
       - name: Test Rust
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       - name: Test frontend
         run: pnpm test --maxWorkers=4

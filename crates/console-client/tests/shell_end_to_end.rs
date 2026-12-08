@@ -16,6 +16,10 @@ use console_proto::{
 use tokio::time::Instant;
 use uuid::Uuid;
 
+mod support;
+
+use support::workspace_binary;
+
 struct TemporaryRoot(PathBuf);
 
 impl TemporaryRoot {
@@ -38,25 +42,6 @@ impl Drop for TemporaryRoot {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn workspace_binary(name: &str) -> PathBuf {
-    let mut directory = std::env::current_exe().expect("test executable path should be available");
-    directory.pop();
-    directory.pop();
-    let file = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    let candidate = directory.join(file);
-    assert!(
-        candidate.is_file(),
-        "{} is missing at {}; run `cargo test --workspace` or `cargo build -p console-daemon`",
-        name,
-        candidate.display()
-    );
-    candidate
 }
 
 async fn connect(paths: &AppPaths, label: &str) -> DaemonClient {

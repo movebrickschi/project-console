@@ -51,29 +51,55 @@ macro_rules! string_id {
     };
 }
 
-string_id!(/// Unique project identifier.
-    ProjectId);
-string_id!(/// Unique command definition identifier.
-    CommandId);
-string_id!(/// Unique process run identifier.
-    RunId);
-string_id!(/// Unique authenticated client session identifier.
-    SessionId);
-string_id!(/// Unique event subscription identifier.
-    SubscriptionId);
-string_id!(/// Unique SSH host identifier.
-    HostId);
-string_id!(/// Unique interactive SSH session identifier.
-    SshSessionId);
-string_id!(/// Unique remote process watch identifier.
-    ProcessWatchId);
-string_id!(/// Unique alert notification channel identifier.
-    NotifyChannelId);
-string_id!(/// Unique local shell (PTY) session identifier.
-    ShellSessionId);
-string_id!(/// Unique SFTP file-manager session identifier.
-    SftpSessionId);
-string_id!(/// Unique SFTP file transfer identifier.
-    SftpTransferId);
-string_id!(/// UTC RFC 3339 timestamp.
-    UtcTimestamp);
+string_id!(
+    /// Unique project identifier.
+    ProjectId
+);
+string_id!(
+    /// Unique command definition identifier.
+    CommandId
+);
+string_id!(
+    /// Unique process run identifier.
+    RunId
+);
+string_id!(
+    /// Unique authenticated client session identifier.
+    SessionId
+);
+string_id!(
+    /// Unique event subscription identifier.
+    SubscriptionId
+);
+string_id!(
+    /// Unique SSH host identifier.
+    HostId
+);
+string_id!(
+    /// Unique interactive SSH session identifier.
+    SshSessionId
+);
+string_id!(
+    /// Unique remote process watch identifier.
+    ProcessWatchId
+);
+string_id!(
+    /// Unique alert notification channel identifier.
+    NotifyChannelId
+);
+string_id!(
+    /// Unique local shell (PTY) session identifier.
+    ShellSessionId
+);
+string_id!(
+    /// Unique SFTP file-manager session identifier.
+    SftpSessionId
+);
+string_id!(
+    /// Unique SFTP file transfer identifier.
+    SftpTransferId
+);
+string_id!(
+    /// UTC RFC 3339 timestamp.
+    UtcTimestamp
+);

@@ -145,8 +145,12 @@ fn claim_handle(process: isize) -> Result<Job, JobError> {
 }
 
 #[cfg(all(test, windows))]
+#[path = "../../tests/support/fixtures.rs"]
+mod fixture_paths;
+
+#[cfg(all(test, windows))]
 mod tests {
-    use std::{ffi::OsString, fs, path::PathBuf, process::Stdio, time::Duration};
+    use std::{ffi::OsString, fs, process::Stdio, time::Duration};
 
     use process_wrap::tokio::{JobObject, KillOnDrop, TokioChildWrapper};
     use tokio::time::{Instant, sleep};
@@ -187,23 +191,6 @@ mod tests {
                 .map(OsString::from)
                 .to_vec(),
         )
-    }
-
-    /// Unit tests run out of `target/<profile>/deps`, and cargo builds the
-    /// crate's binaries into the profile directory above it.
-    fn fixture() -> PathBuf {
-        let mut path = std::env::current_exe().expect("the test binary should have a path");
-        path.pop();
-        if path.ends_with("deps") {
-            path.pop();
-        }
-        let fixture = path.join("process-fixture.exe");
-        assert!(
-            fixture.is_file(),
-            "the process fixture must be built for this test: {}",
-            fixture.display()
-        );
-        fixture
     }
 
     async fn exited_within(child: &mut dyn TokioChildWrapper, limit: Duration) -> bool {
@@ -252,7 +239,7 @@ mod tests {
         // The fixture's root exits immediately, so only the job can still reach
         // the descendant that writes this marker.
         let (_child, containment) = spawn_managed(
-            fixture(),
+            fixture_paths::workspace_binary("process-fixture"),
             vec![
                 OsString::from("root-exit-with-child"),
                 marker.clone().into_os_string(),
