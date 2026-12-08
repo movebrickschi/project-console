@@ -2,17 +2,24 @@
 
 在一个桌面应用里管理本地项目命令、后台服务、日志和 SSH 会话。关掉界面后，守护进程继续托管已经启动的服务和 SSH 会话。
 
-[下载 Windows x64 安装包](https://github.com/movebrickschi/project-console/releases/latest) · [构建与使用](docs/构建与使用.md) · [反馈问题](https://github.com/movebrickschi/project-console/issues)
+[查看最新版本](https://github.com/movebrickschi/project-console/releases/latest) · [构建与使用](docs/构建与使用.md) · [反馈问题](https://github.com/movebrickschi/project-console/issues)
 
 ![项目控制台的运行与日志界面，使用演示数据](docs/images/project-console-demo.png)
 
-## 快速上手
+## 从源码运行
 
-1. 从 Releases 下载 Windows x64 安装包，安装并打开项目控制台。
-2. 在「项目」点击「新增项目」，填写项目名称并选择根目录。
-3. 打开项目并添加一条命令，点击「启动」，然后到「运行」查看状态和日志。
+`v0.1.0` 为源码版。准备好下文列出的环境后，从 Windows x64 的 PowerShell 克隆并启动桌面应用。
 
-首版提供 Windows x64 安装包。源代码也包含 macOS 和 Linux 的实现，这两个平台的安装与桌面流程仍待验证。
+```powershell
+git clone --branch v0.1.0 https://github.com/movebrickschi/project-console.git
+cd project-console
+pnpm install --frozen-lockfile
+pnpm tauri:dev
+```
+
+应用打开后，在「项目」新增一个项目并选择根目录。进入项目详情，添加并启动一条命令，再到「运行」查看状态和日志。
+
+Windows x64 安装包会在完成安装与桌面流程验证后发布。macOS 和 Linux 的安装与桌面流程也仍待验证。
 
 ## 功能
 
@@ -56,8 +63,8 @@ project-console (Tauri GUI)  ──IPC──▶  project-console-daemon (sidecar
 
 - Rust stable（Windows CI 使用 stable 工具链）
 - Node.js 22.12+ 与 pnpm 10（`packageManager` 已固定版本）
-- Windows 需要 WebView2 运行时（安装包会按需下载）；Linux 需要 `webkit2gtk`、`libayatana-appindicator` 等 Tauri 依赖，
-  另外 SSH 凭据存储依赖 `libdbus-1`（keyring 的 Secret Service 后端）
+- Windows 从源码构建需要 Microsoft C++ Build Tools 中的 MSVC 和 Windows SDK，以及 WebView2 运行时。[Tauri Windows 环境要求](https://v2.tauri.app/start/prerequisites/#windows)
+- Linux 需要 `webkit2gtk` 和 `libayatana-appindicator` 等 Tauri 依赖。SSH 凭据存储还依赖 `libdbus-1`。
 
 ## 开发
 
