@@ -2,13 +2,13 @@
 
 在一个桌面应用里管理本地项目命令、后台服务、日志和 SSH 会话。关掉界面后，守护进程继续托管已经启动的服务和 SSH 会话。
 
-[查看最新版本](https://github.com/movebrickschi/project-console/releases/latest) · [构建与使用](docs/构建与使用.md) · [反馈问题](https://github.com/movebrickschi/project-console/issues)
+[下载 Windows x64 安装包](https://github.com/movebrickschi/project-console/releases/latest) · [构建与使用](docs/构建与使用.md) · [反馈问题](https://github.com/movebrickschi/project-console/issues)
 
 ![项目控制台的运行与日志界面，使用演示数据](docs/images/project-console-demo.png)
 
 ## 从源码运行
 
-`v0.1.0` 为源码版。准备好下文列出的环境后，从 Windows x64 的 PowerShell 克隆并启动桌面应用。
+准备好下文列出的环境后，从 Windows x64 的 PowerShell 克隆并启动桌面应用。
 
 ```powershell
 git clone --branch v0.1.0 https://github.com/movebrickschi/project-console.git
@@ -19,7 +19,7 @@ pnpm tauri:dev
 
 应用打开后，在「项目」新增一个项目并选择根目录。进入项目详情，添加并启动一条命令，再到「运行」查看状态和日志。
 
-Windows x64 安装包会在完成安装与桌面流程验证后发布。macOS 和 Linux 的安装与桌面流程也仍待验证。
+macOS 和 Linux 的安装与桌面流程仍待验证。
 
 ## 功能
 
