@@ -317,7 +317,7 @@ pub fn cleanup_open_cache() {
 #[tauri::command]
 pub fn prepare_open_cache_path(file_name: String) -> Result<String, String> {
     let root = open_cache_root();
-    let folder = root.join(format!("{}", uuid_like()));
+    let folder = root.join(uuid_like());
     fs::create_dir_all(&folder).map_err(|error| format!("无法创建临时目录：{error}"))?;
     let _ = path_allowlist::approve_dir(&folder)?;
     let safe = sanitize_file_name(&file_name);

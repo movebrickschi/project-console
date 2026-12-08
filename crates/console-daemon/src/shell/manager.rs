@@ -395,7 +395,7 @@ fn spawn_pty(
         .master
         .try_clone_reader()
         .map_err(|error| ShellError::Spawn(error.to_string()))?;
-    let mut writer = pair
+    let writer = pair
         .master
         .take_writer()
         .map_err(|error| ShellError::Spawn(error.to_string()))?;
@@ -420,7 +420,11 @@ fn spawn_pty(
         .map_err(|error| ShellError::Spawn(error.to_string()))?;
 
     #[cfg(windows)]
-    acknowledge_conpty_inherit_cursor(&mut writer);
+    let writer = {
+        let mut writer = writer;
+        acknowledge_conpty_inherit_cursor(&mut writer);
+        writer
+    };
 
     let mut command = CommandBuilder::new(program);
     for arg in args {
