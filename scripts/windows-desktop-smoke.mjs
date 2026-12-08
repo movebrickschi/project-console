@@ -126,9 +126,9 @@ function serveSftp(stream) {
   const contents = Buffer.from("Project Console SFTP fixture\n");
   const fileAttrs = { mode: 0o100644, size: contents.length };
   const directoryAttrs = { mode: 0o40755, size: 0 };
-  const directoryHandle = Buffer.from("directory");
   const fileHandle = Buffer.from("file");
-  let listed = false;
+  const openDirectories = new Map();
+  let directorySequence = 0;
   stream.on("REALPATH", (id, path) => {
     const isFile = path.endsWith(name);
     const filename = isFile ? "/" + name : "/";
@@ -137,13 +137,22 @@ function serveSftp(stream) {
   for (const event of ["STAT", "LSTAT"]) {
     stream.on(event, (id, path) => stream.attrs(id, path.endsWith(name) ? fileAttrs : directoryAttrs));
   }
-  stream.on("OPENDIR", (id) => stream.handle(id, directoryHandle));
-  stream.on("READDIR", (id) => {
-    if (listed) {
+  stream.on("OPENDIR", (id) => {
+    const handle = Buffer.from("directory-" + ++directorySequence);
+    openDirectories.set(handle.toString(), false);
+    stream.handle(id, handle);
+  });
+  stream.on("READDIR", (id, handle) => {
+    const key = handle.toString();
+    if (!openDirectories.has(key)) {
+      stream.status(id, STATUS_CODE.FAILURE);
+      return;
+    }
+    if (openDirectories.get(key)) {
       stream.status(id, STATUS_CODE.EOF);
       return;
     }
-    listed = true;
+    openDirectories.set(key, true);
     stream.name(id, [{ filename: name, longname: name, attrs: fileAttrs }]);
   });
   stream.on("OPEN", (id, path) => {
@@ -156,7 +165,10 @@ function serveSftp(stream) {
     if (data.length) stream.data(id, data);
     else stream.status(id, STATUS_CODE.EOF);
   });
-  stream.on("CLOSE", (id) => stream.status(id, STATUS_CODE.OK));
+  stream.on("CLOSE", (id, handle) => {
+    openDirectories.delete(handle.toString());
+    stream.status(id, STATUS_CODE.OK);
+  });
 }
 
 async function verifyRemoteSessions(rpc) {
@@ -207,7 +219,7 @@ async function verifyRemoteSessions(rpc) {
       return current?.state === "connected";
     });
     const { entries } = await rpc("sftp.list", { sessionId: sftp.id, path: "/" });
-    assert(entries.some(({ name }) => name === "example.txt"));
+    assert(entries.some(({ name }) => name === "example.txt"), "Unexpected SFTP entries: " + JSON.stringify(entries));
     const result = await rpc("sftp.read", { sessionId: sftp.id, path: "/example.txt" });
     assert.equal(Buffer.from(result.contentBase64, "base64").toString(), "Project Console SFTP fixture\n");
     await rpc("sftp.close", { sessionId: sftp.id });
