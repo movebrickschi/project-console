@@ -2,6 +2,11 @@ name: Windows installer
 
 on:
   workflow_dispatch:
+    inputs:
+      installer_run_id:
+        description: Run ID of a previously built Windows installer
+        required: false
+        type: string
   pull_request:
     paths:
       - .github/workflows/windows-release.yml
@@ -12,6 +17,7 @@ permissions:
 
 jobs:
   windows-installer:
+    if: ${{ !inputs.installer_run_id }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -76,3 +82,50 @@ jobs:
           name: project-console-windows-x64
           path: release/windows-x64/
           if-no-files-found: error
+
+  desktop-smoke:
+    if: ${{ inputs.installer_run_id }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: project-console-windows-x64
+          path: test-installer
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.installer_run_id }}
+
+      - name: Install test dependencies
+        shell: pwsh
+        run: |
+          $deps = Join-Path $env:RUNNER_TEMP 'project-console-test-deps'
+          npm install --prefix $deps --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright-core@1.59.1 ssh2@1.17.0
+
+      - name: Verify the installed Windows desktop
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath test-installer -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected one Windows installer in the build artifact"
+          }
+          $installer = $installers[0]
+          $publishedHash = ((Get-Content test-installer/SHA256SUMS.txt -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash -ne $publishedHash) {
+            throw "The installer SHA-256 does not match the build artifact"
+          }
+          $installDir = Join-Path $env:RUNNER_TEMP 'project-console-desktop-test'
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+          if ($setup.ExitCode -ne 0) {
+            throw "Installer exited with $($setup.ExitCode)"
+          }
+          $env:DESKTOP_SMOKE_DEPS = Join-Path $env:RUNNER_TEMP 'project-console-test-deps'
+          node scripts/windows-desktop-smoke.mjs (Join-Path $installDir 'project-console.exe')
