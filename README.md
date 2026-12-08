@@ -1,13 +1,25 @@
 # 项目控制台
 
-面向本地开发者的桌面控制台：集中登记项目、维护项目命令、启动与停止后台服务、观察运行状态并查看日志；
-另有 SSH 控制台：登记远程主机（分组、标签、密码或私钥认证）并直接打开交互终端。
-打开的 SSH 终端与 SFTP 文件会话共用一条顶栏标签（点 `+` 选主机），切标签不断开会话。
-本地控制台单独走侧栏「本地」和自己的标签栏，不和 SSH 混在一起。
-SSH 终端左侧显示远端系统监控（CPU / 内存 / 交换 / 负载 / 网卡 / 磁盘），下方命令栏可翻历史、按字段改参数、挑路径；文件页支持打包上传/下载（tar.gz 自动压缩解压）。不包含云端同步。
+在一个桌面应用里管理本地项目命令、后台服务、日志和 SSH 会话。关掉界面后，守护进程继续托管已经启动的服务和 SSH 会话。
 
-界面（Tauri 2 + Vue 3）与状态（Rust 守护进程 + SQLite）分离：**GUI 关闭后，已启动的服务继续运行**。
-SSH 会话同样由守护进程托管：关掉窗口不断线，重开窗口自动回放缓冲并接续会话（类似本地 tmux）。
+[下载 Windows x64 安装包](https://github.com/movebrickschi/project-console/releases/latest) · [构建与使用](docs/构建与使用.md) · [反馈问题](https://github.com/movebrickschi/project-console/issues)
+
+![项目控制台的运行与日志界面，使用演示数据](docs/images/project-console-demo.png)
+
+## 快速上手
+
+1. 从 Releases 下载 Windows x64 安装包，安装并打开项目控制台。
+2. 在「项目」点击「新增项目」，填写项目名称并选择根目录。
+3. 打开项目并添加一条命令，点击「启动」，然后到「运行」查看状态和日志。
+
+首版提供 Windows x64 安装包。源代码也包含 macOS 和 Linux 的实现，这两个平台的安装与桌面流程仍待验证。
+
+## 功能
+
+- 集中登记本地项目与常用命令，启动和停止服务，并实时查看运行日志。
+- 从侧栏「本地」打开交互式终端，使用独立标签栏管理本地会话。
+- 登记远程主机并用密码或私钥连接 SSH，在同一工作区切换终端和 SFTP 文件会话。支持查看远端 CPU、内存、网卡和磁盘等指标，以及用 tar.gz 打包上传或下载。
+- 重开窗口后接续 SSH 会话并回放已缓冲的输出。
 
 关闭窗口只是收进系统托盘，托盘图标左键点击可重新打开；右键菜单里的「退出（服务继续运行）」只关掉界面，
 「退出并停止所有服务」才会有序停止守护进程与它托管的全部进程树。
@@ -42,8 +54,8 @@ project-console (Tauri GUI)  ──IPC──▶  project-console-daemon (sidecar
 
 ## 环境要求
 
-- Rust 1.85+（workspace edition 2024）
-- Node.js 20+ 与 pnpm 10（`packageManager` 已固定版本）
+- Rust stable（Windows CI 使用 stable 工具链）
+- Node.js 22.12+ 与 pnpm 10（`packageManager` 已固定版本）
 - Windows 需要 WebView2 运行时（安装包会按需下载）；Linux 需要 `webkit2gtk`、`libayatana-appindicator` 等 Tauri 依赖，
   另外 SSH 凭据存储依赖 `libdbus-1`（keyring 的 Secret Service 后端）
 
@@ -179,3 +191,9 @@ pnpm tauri build --debug      # 快速验证打包链路，产物不要日常使
 - 运行记录按「每条命令保留 N 条」清理（默认 200），在守护进程启动、运行实例结束和保存设置后各执行一次；
   被删除的记录连同其日志目录一并回收，运行中的实例永远不会被清理掉。
 - 桌面窗口级冒烟（真实 WebView 交互）需要手动执行，仓库内的自动化测试覆盖到宿主命令与视图逻辑为止。
+
+## 参与贡献
+
+修改代码前可查看[贡献指南](CONTRIBUTING.md)。涉及安全的报告请通过[私下渠道](SECURITY.md)提交。
+
+项目采用 [MIT 许可证](LICENSE)。第三方依赖适用各自的许可证。

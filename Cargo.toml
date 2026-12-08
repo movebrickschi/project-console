@@ -12,7 +12,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-repository = "https://example.invalid/project-console"
+repository = "https://github.com/movebrickschi/project-console"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

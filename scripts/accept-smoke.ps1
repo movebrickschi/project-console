@@ -3,18 +3,20 @@
 # way the GUI does (detached, no console), drives several sequential and
 # concurrent sessions over the real named pipe, then shuts it down and asserts a
 # clean exit code.
+param(
+    [string]$DaemonPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release\project-console-daemon.exe')
+)
+
 $ErrorActionPreference = 'Stop'
 
-$repository = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $repository 'target\release\project-console-daemon.exe'
-if (-not (Test-Path -LiteralPath $exe)) {
-    throw "build it first: cargo build --release -p console-daemon --bin project-console-daemon"
+if (-not (Test-Path -LiteralPath $DaemonPath -PathType Leaf)) {
+    throw "Daemon executable not found: $DaemonPath"
 }
 $root = Join-Path $env:TEMP ('pc-accept-smoke-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = $exe
+$psi.FileName = (Get-Item -LiteralPath $DaemonPath).FullName
 $psi.UseShellExecute = $false
 $psi.CreateNoWindow = $true
 $psi.RedirectStandardOutput = $true

@@ -1,5 +1,5 @@
 import { DOMWrapper, flushPromises, mount } from "@vue/test-utils";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ErrorCode, type HostProcess, type NotifyChannel } from "../api/generated";
 import {
@@ -837,10 +837,11 @@ describe("HostInspectDialog process alerts", () => {
     webhook!.value = "https://oapi.dingtalk.com/robot/send?access_token=onduty0123456789";
     webhook!.dispatchEvent(new Event("input"));
     pane.querySelector("form[aria-label='新增通知渠道']")?.dispatchEvent(new Event("submit"));
-    await flushPromises();
 
-    expect(fixtures.channels.map((channel) => channel.name)).toEqual(["值班群"]);
-    expect(selectValueInElement(pane, "watch-channel")).toBe("channel-1");
+    await vi.waitFor(() => {
+      expect(fixtures.channels.map((channel) => channel.name)).toEqual(["值班群"]);
+      expect(selectValueInElement(pane, "watch-channel")).toBe("channel-1");
+    });
     expect(paneButton(pane, "开启异常/掉线通知")?.disabled).toBe(false);
 
     paneButton(pane, "开启异常/掉线通知")?.click();
