@@ -18,6 +18,8 @@ use serde_json::json;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+mod support;
+
 struct TemporaryRoot(PathBuf);
 
 impl TemporaryRoot {
@@ -50,20 +52,7 @@ impl Drop for TemporaryRoot {
 
 /// Locates the daemon binary produced by the workspace build.
 fn daemon_binary() -> PathBuf {
-    let mut directory = std::env::current_exe().expect("test executable path should be available");
-    directory.pop(); // deps
-    directory.pop(); // debug | release
-    let name = if cfg!(windows) {
-        "project-console-daemon.exe"
-    } else {
-        "project-console-daemon"
-    };
-    let candidate = directory.join(name);
-    assert!(
-        candidate.is_file(),
-        "daemon binary is missing at {}; run `cargo build -p console-daemon` or `cargo test --workspace`",
-        candidate.display()
-    );
+    let candidate = support::workspace_binary("project-console-daemon");
     assert_fixture_is_current(&candidate);
     candidate
 }
