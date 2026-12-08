@@ -172,9 +172,7 @@ impl SshSessionManager {
         if host.auth_method == SshAuthMethod::Password && secret.is_none() {
             return Err(SshError::MissingSecret);
         }
-        let sudo = Arc::new(SudoCredential::new(
-            self.stored_sudo_secret(&host).await?,
-        ));
+        let sudo = Arc::new(SudoCredential::new(self.stored_sudo_secret(&host).await?));
 
         let session_id = SshSessionId::new(Uuid::new_v4().to_string());
         let info = SshSessionInfo {
@@ -398,7 +396,9 @@ impl SshSessionManager {
         // `kill 0` would signal the script's own process group (sudo's, when
         // elevated), and PID 1 is init: neither is a process-level fix.
         if pid <= 1 {
-            return Err(SshError::Validation(format!("refusing to signal pid {pid}")));
+            return Err(SshError::Validation(format!(
+                "refusing to signal pid {pid}"
+            )));
         }
         let runner = self.runner(session_id)?;
         let signal = match signal {
@@ -1329,7 +1329,10 @@ mod tests {
     #[test]
     fn kill_goes_through_sudo_when_the_login_user_is_refused() {
         let script = kill_script(4242, "KILL", Some("pw"));
-        assert!(script.contains("ctr kill -s KILL '4242' && exit 0"), "{script}");
+        assert!(
+            script.contains("ctr kill -s KILL '4242' && exit 0"),
+            "{script}"
+        );
         // Whatever the last attempt complained about is the error shown.
         assert!(script.contains("cat \"$pc_err\" >&2"), "{script}");
         assert!(script.contains("PC_SUDO_PW='pw'"), "{script}");

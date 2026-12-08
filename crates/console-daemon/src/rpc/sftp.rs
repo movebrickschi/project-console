@@ -4,10 +4,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use console_proto::{
     AckResult, CancelSftpTransferParams, ChmodSftpParams, CloseSftpSessionParams,
     CreateSftpEntryParams, DeleteSftpEntryParams, DownloadSftpFileParams, EmptyParams, ErrorCode,
-    ListSftpDirectoryParams, ListSftpDirectoryResult, ListSftpSessionsResult, OpenSftpSessionParams,
-    PackDownloadSftpParams, PackUploadSftpParams, ReadSftpFileParams, ReadSftpFileResult,
-    RealpathSftpParams, RealpathSftpResult, RenameSftpParams, RpcError, RpcMethod, SftpSessionResult,
-    SftpTransferResult, UploadSftpFileParams, WriteSftpFileParams, WriteSftpFileResult,
+    ListSftpDirectoryParams, ListSftpDirectoryResult, ListSftpSessionsResult,
+    OpenSftpSessionParams, PackDownloadSftpParams, PackUploadSftpParams, ReadSftpFileParams,
+    ReadSftpFileResult, RealpathSftpParams, RealpathSftpResult, RenameSftpParams, RpcError,
+    RpcMethod, SftpSessionResult, SftpTransferResult, UploadSftpFileParams, WriteSftpFileParams,
+    WriteSftpFileResult,
 };
 use std::path::Path;
 
@@ -203,15 +204,17 @@ pub(crate) async fn dispatch(
     }
 }
 
-
 fn require_local_path(
     allowlist: &LocalPathAllowlist,
     path: &str,
     field: &str,
 ) -> Result<(), RpcError> {
-    allowlist.require_allowed(Path::new(path)).map(|_| ()).map_err(|message| {
-        RpcError::new(ErrorCode::Validation, message).with_data(json!({ "field": field }))
-    })
+    allowlist
+        .require_allowed(Path::new(path))
+        .map(|_| ())
+        .map_err(|message| {
+            RpcError::new(ErrorCode::Validation, message).with_data(json!({ "field": field }))
+        })
 }
 
 fn parse<T>(params: Value) -> Result<T, RpcError>

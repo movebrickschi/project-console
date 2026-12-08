@@ -288,7 +288,10 @@ if ctr sh -c '[ "$FAKE_ELEVATED" = 1 ]'; then echo ELEVATED; else echo REFUSED; 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         // The awkward password arrived at sudo intact, so the command ran.
-        assert!(stdout.contains("ELEVATED"), "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("ELEVATED"),
+            "stdout: {stdout}\nstderr: {stderr}"
+        );
         assert!(!stderr.contains(SUDO_REJECTED_MARKER), "{stderr}");
     }
 
@@ -300,7 +303,10 @@ if ctr sh -c '[ "$FAKE_ELEVATED" = 1 ]'; then echo ELEVATED; else echo REFUSED; 
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stdout.contains("REFUSED"), "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("REFUSED"),
+            "stdout: {stdout}\nstderr: {stderr}"
+        );
         assert!(stderr.contains(SUDO_REJECTED_MARKER), "{stderr}");
     }
 
@@ -312,7 +318,10 @@ if ctr sh -c '[ "$FAKE_ELEVATED" = 1 ]'; then echo ELEVATED; else echo REFUSED; 
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stdout.contains("REFUSED"), "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            stdout.contains("REFUSED"),
+            "stdout: {stdout}\nstderr: {stderr}"
+        );
         // "a password is required" is sudo asking, not sudo refusing.
         assert!(!stderr.contains(SUDO_REJECTED_MARKER), "{stderr}");
     }
@@ -331,10 +340,19 @@ if ctr sh -c '[ "$FAKE_ELEVATED" = 1 ]'; then echo ELEVATED; else echo REFUSED; 
     fn prelude_quotes_the_password_for_sh() {
         // A quote in the password must not end the literal early.
         let script = sudo_prelude(Some("it's $HOME `x`"));
-        assert!(script.contains("PC_SUDO_PW='it'\\''s $HOME `x`'"), "{script}");
+        assert!(
+            script.contains("PC_SUDO_PW='it'\\''s $HOME `x`'"),
+            "{script}"
+        );
         // The password only ever reaches sudo on stdin, not as an argument.
-        assert!(script.contains("printf '%s\\n' \"$PC_SUDO_PW\" | LC_ALL=C sudo -S"), "{script}");
-        assert!(script.contains(&format!("echo '{SUDO_REJECTED_MARKER}' >&2")), "{script}");
+        assert!(
+            script.contains("printf '%s\\n' \"$PC_SUDO_PW\" | LC_ALL=C sudo -S"),
+            "{script}"
+        );
+        assert!(
+            script.contains(&format!("echo '{SUDO_REJECTED_MARKER}' >&2")),
+            "{script}"
+        );
     }
 
     #[test]

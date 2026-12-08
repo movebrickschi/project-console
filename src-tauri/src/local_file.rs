@@ -97,7 +97,10 @@ pub async fn pick_save_file<R: Runtime>(
     }
     if let Some(default_path) = default_path.filter(|value| !value.is_empty()) {
         let as_path = PathBuf::from(&default_path);
-        if let Some(parent) = as_path.parent().filter(|value| !value.as_os_str().is_empty()) {
+        if let Some(parent) = as_path
+            .parent()
+            .filter(|value| !value.as_os_str().is_empty())
+        {
             builder = builder.set_directory(parent);
         }
         if let Some(name) = as_path.file_name().and_then(|value| value.to_str()) {
@@ -128,7 +131,10 @@ pub async fn pick_local_program<R: Runtime>(
     let mut builder = app.dialog().file();
     if let Some(default_path) = default_path.filter(|value| !value.is_empty()) {
         let as_path = PathBuf::from(&default_path);
-        if let Some(parent) = as_path.parent().filter(|value| !value.as_os_str().is_empty()) {
+        if let Some(parent) = as_path
+            .parent()
+            .filter(|value| !value.as_os_str().is_empty())
+        {
             builder = builder.set_directory(parent);
         }
     }
@@ -278,7 +284,6 @@ pub fn append_local_file(path: String, data_base64: String) -> Result<(), String
     Ok(())
 }
 
-
 /// Folder name under the OS temp directory for `open_local_path` downloads.
 const OPEN_CACHE_DIR_NAME: &str = "project-console-open";
 
@@ -371,9 +376,28 @@ fn is_reserved_windows_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
     matches!(
         stem.to_ascii_lowercase().as_str(),
-        "con" | "prn" | "aux" | "nul" | "com1" | "com2" | "com3" | "com4" | "com5" | "com6"
-            | "com7" | "com8" | "com9" | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6"
-            | "lpt7" | "lpt8" | "lpt9"
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
     )
 }
 
@@ -423,8 +447,6 @@ fn unique_path(directory: &Path, file_name: &str) -> PathBuf {
     directory.join(format!("{stem}-{}", std::process::id()))
 }
 
-
-
 /// Deletes an allowlisted local file. Used to discard partial ZMODEM downloads.
 #[tauri::command]
 pub fn remove_local_file(path: String) -> Result<(), String> {
@@ -465,7 +487,10 @@ mod tests {
         fs::create_dir_all(&root).expect("temp dir");
         fs::write(root.join("notes.txt"), b"a").expect("seed");
         let first = unique_path(&root, "notes.txt");
-        assert_eq!(first.file_name().and_then(|n| n.to_str()), Some("notes (1).txt"));
+        assert_eq!(
+            first.file_name().and_then(|n| n.to_str()),
+            Some("notes (1).txt")
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

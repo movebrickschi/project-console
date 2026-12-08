@@ -793,7 +793,10 @@ mod tests {
             "NO_COLOR should be unset for a GUI PTY: {text:?}"
         );
         let has_csi_red = output.windows(5).any(|window| window == b"\x1b[31m");
-        assert!(has_csi_red, "ANSI red SGR missing from PTY output: {text:?}");
+        assert!(
+            has_csi_red,
+            "ANSI red SGR missing from PTY output: {text:?}"
+        );
     }
 
     #[cfg(windows)]

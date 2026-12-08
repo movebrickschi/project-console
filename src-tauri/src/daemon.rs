@@ -8,8 +8,7 @@ use std::{
 
 use console_client::{ClientConfig, ClientError, ConnectionStatus, DaemonClient};
 use console_proto::{
-    AppPaths, DomainEvent, EventNotification, RpcError, RpcMethod, SubscriptionId,
-    UtcTimestamp,
+    AppPaths, DomainEvent, EventNotification, RpcError, RpcMethod, SubscriptionId, UtcTimestamp,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -295,7 +294,6 @@ pub async fn daemon_call(
     Ok(result)
 }
 
-
 /// Rejects SFTP transfer RPCs whose local path was not approved by a Rust dialog
 /// (or another trusted host-side registration) for this session.
 fn ensure_sftp_local_paths_allowed(method: RpcMethod, params: &Value) -> Result<(), CommandError> {
@@ -338,8 +336,6 @@ fn ensure_sftp_local_paths_allowed(method: RpcMethod, params: &Value) -> Result<
     }
     Ok(())
 }
-
-
 
 /// Pushes GUI-approved local paths into the daemon allowlist before transfer RPCs.
 ///
@@ -398,7 +394,10 @@ async fn grant_daemon_sftp_local_paths(
 
 /// Settings may persist a previously picked backdrop path. Saving a new one
 /// still requires the path to be on the session allowlist (dialog-approved).
-fn ensure_settings_background_allowed(method: RpcMethod, params: &Value) -> Result<(), CommandError> {
+fn ensure_settings_background_allowed(
+    method: RpcMethod,
+    params: &Value,
+) -> Result<(), CommandError> {
     if method != RpcMethod::SettingsUpdate {
         return Ok(());
     }
@@ -432,4 +431,3 @@ fn approve_settings_background_from_result(result: &Value) {
     };
     let _ = path_allowlist::approve_file(std::path::Path::new(raw));
 }
-

@@ -107,8 +107,14 @@ fn paths_equal(left: &Path, right: &Path) -> bool {
 fn is_under_dir(path: &Path, dir: &Path) -> bool {
     #[cfg(windows)]
     {
-        let path_text = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
-        let mut dir_text = dir.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+        let path_text = path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .replace('/', "\\");
+        let mut dir_text = dir
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .replace('/', "\\");
         if path_text == dir_text {
             return true;
         }
@@ -153,7 +159,11 @@ pub fn require_writable_file(path: &Path) -> Result<PathBuf, String> {
     let guard = store()
         .lock()
         .map_err(|_| "path allowlist lock poisoned".to_owned())?;
-    if guard.writable.iter().any(|item| paths_equal(item, &normalized)) {
+    if guard
+        .writable
+        .iter()
+        .any(|item| paths_equal(item, &normalized))
+    {
         Ok(normalized)
     } else {
         Err("local path is not approved for writing in this session".to_owned())

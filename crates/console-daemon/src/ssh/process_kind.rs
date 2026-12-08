@@ -781,9 +781,7 @@ fn name_from_command(command: &str, info: &KindInfo) -> Option<String> {
 /// The thing a runtime was told to run, when the kind has such a notion.
 fn artifact_of(args: &[&str], info: &KindInfo) -> Option<String> {
     match info.kind {
-        "tomcat" | "spring" | "es" | "kafka" | "rocketmq" | "jenkins" | "java" => {
-            java_name(args)
-        }
+        "tomcat" | "spring" | "es" | "kafka" | "rocketmq" | "jenkins" | "java" => java_name(args),
         "node" | "pm2" => node_name(args),
         "python" => python_name(args),
         "gunicorn" => gunicorn_name(args),
@@ -1207,7 +1205,10 @@ mod tests {
         );
         // The Elasticsearch kind is "es"; it still gets the Java naming.
         assert_eq!(
-            name("java -Xms1g -jar /opt/es/search-node.jar org.elasticsearch.bootstrap.Elasticsearch", None),
+            name(
+                "java -Xms1g -jar /opt/es/search-node.jar org.elasticsearch.bootstrap.Elasticsearch",
+                None
+            ),
             Some("search-node.jar".to_owned())
         );
         assert_eq!(

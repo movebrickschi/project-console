@@ -11,9 +11,9 @@ use crate::{
     HostProcessDetails, HostSecretKind, LogEntry, LogGap, NotifyChannel, NotifyChannelId,
     ProcessWatch, ProcessWatchId, Project, ProjectArchiveFilter, ProjectId, ProjectSort,
     RemotePathEntry, RestartPolicy, Run, RunId, SessionId, Settings, SftpEntry, SftpSessionId,
-    SftpSessionInfo, SftpTransfer, SftpTransferId, ShellDataChunk, ShellSessionId, ShellSessionInfo, SshAuthMethod,
-    SshDataChunk, SshSessionId, SshSessionInfo, SubscriptionId, TerminalHistoryEntry,
-    TerminalHistoryKind, UtcTimestamp,
+    SftpSessionInfo, SftpTransfer, SftpTransferId, ShellDataChunk, ShellSessionId,
+    ShellSessionInfo, SshAuthMethod, SshDataChunk, SshSessionId, SshSessionInfo, SubscriptionId,
+    TerminalHistoryEntry, TerminalHistoryKind, UtcTimestamp,
 };
 
 /// Every RPC method supported by protocol version 1.
@@ -456,7 +456,6 @@ pub struct SystemInfoResult {
 pub struct ShutdownParams {
     pub force: bool,
 }
-
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
